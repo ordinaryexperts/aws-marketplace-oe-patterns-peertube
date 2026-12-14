@@ -204,13 +204,20 @@ needs_update = False
 if not 'app_key' in current_secret:
   needs_update = True
   cmd = "random_value=\$(seed=\$(date +%s%N); tr -dc '[:alnum:]' < /dev/urandom | head -c 32; echo \$seed | sha256sum | awk '{print substr(\$1, 1, 32)}'); echo \$random_value"
-  output = subprocess.run(cmd, stdout=subprocess.PIPE, shell=True).stdout.decode('utf-8')
+  output = subprocess.run(cmd, stdout=subprocess.PIPE, shell=True).stdout.decode('utf-8').strip()
   current_secret['app_key'] = output
 if not 'root_password' in current_secret:
   needs_update = True
   cmd = "random_value=\$(seed=\$(date +%s%N); tr -dc '[:alnum:]' < /dev/urandom | head -c 16; echo \$seed | sha256sum | awk '{print substr(\$1, 1, 16)}'); echo \$random_value"
-  output = subprocess.run(cmd, stdout=subprocess.PIPE, shell=True).stdout.decode('utf-8')
+  output = subprocess.run(cmd, stdout=subprocess.PIPE, shell=True).stdout.decode('utf-8').strip()
   current_secret['root_password'] = output
+# values generated before 3.2.0 kept the generator's trailing newline;
+# every consumer reads them through \$(...), which strips it, so the stored
+# value didn't match the actual root password. Normalize in place.
+for key in ('app_key', 'root_password'):
+  if current_secret[key] != current_secret[key].strip():
+    needs_update = True
+    current_secret[key] = current_secret[key].strip()
 if needs_update:
   client.update_secret(
     SecretId=arn,

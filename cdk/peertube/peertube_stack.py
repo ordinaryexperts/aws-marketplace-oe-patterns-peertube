@@ -32,7 +32,7 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-0ab94862975018080" # ordinary-experts-patterns-peertube-3.1.0-20260720-0946
+AMI_ID="ami-0c444b65826c60fe4" # ordinary-experts-patterns-peertube-3.2.0-20261214-0243 (dev AMI)
 NEXT_RELEASE_PREFIX = "v320"
 
 class PeertubeStack(Stack):
