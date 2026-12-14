@@ -1,5 +1,7 @@
 # Unreleased
 
+# 3.2.0
+
 * Upgrade PeerTube from v8.2.3 to v8.3.2
   * Security: v8.2.4 fixes a critical unauthenticated ActivityPub actor URL/key rebinding (GHSA-37jf-59fg-9hpr) and an email-verification bypass. v8.3.1 fixes a critical stored XSS via remote SVG storyboards, a high-severity moderator privilege issue, a private-video metadata leak, an ActivityPub DoS, and SSRF. v8.3.2 fixes a critical RCE in the `sharp` image library and a high-severity federation impersonation bug.
   * PeerTube 8.3 requires PostgreSQL >= 14 (Aurora PostgreSQL 15 is fine) and a one-off manual migration script after its automatic migrations. `user_data.sh` now runs `peertube-8.3.js` on first boot against a database that hasn't had it, then skips it.
