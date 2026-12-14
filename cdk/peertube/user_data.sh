@@ -65,12 +65,18 @@ ln -s /data/config config
 sudo -u peertube cp peertube-latest/config/default.yaml config/default.yaml
 sudo -u peertube cp peertube-latest/config/production.yaml.example config/production.yaml
 sed -i 's/example.com/${Hostname}/g' config/production.yaml
-sed -i "/^secrets:/{N;N;s/peertube: ''/peertube: '$APP_KEY'/}" config/production.yaml
+# Each edit below is scoped to its top-level YAML block ("/^key:/,/^[a-z_]/")
+# and matches the 2-space-indented child key, so comments or keys that
+# upstream adds inside a block (e.g. v8.3 added comment lines + `socket:`
+# above redis.hostname) can't silently turn an edit into a no-op.
+sed -i "/^secrets:/,/^[a-z_]/ s/^  peertube: ''/  peertube: '$APP_KEY'/" config/production.yaml
 
-# database (v8 adds ssl_settings sub-block; match suffix/password by unique literal)
-sed -i "/^database:/{N;s/hostname: '127.0.0.1'/hostname: '${DbCluster.Endpoint.Address}'/}" config/production.yaml
-sed -i "s/suffix: '_prod'/name: 'peertube'/" config/production.yaml
-sed -i "s|password: 'peertube'|password: '$DB_PASSWORD'|" config/production.yaml
+# database
+sed -i "/^database:/,/^[a-z_]/ {
+  s/^  hostname: '127.0.0.1'/  hostname: '${DbCluster.Endpoint.Address}'/
+  s/^  suffix: '_prod'/  name: 'peertube'/
+  s|^  password: 'peertube'|  password: '$DB_PASSWORD'|
+}" config/production.yaml
 
 # redis
 # Fn::GetAtt RedisCluster.RedisEndpoint.{Address,Port} resolves to an empty
@@ -78,27 +84,35 @@ sed -i "s|password: 'peertube'|password: '$DB_PASSWORD'|" config/production.yaml
 # 1, so look the endpoint up at boot via the API instead.
 REDIS_ENDPOINT_ADDRESS=$(aws elasticache describe-cache-clusters --cache-cluster-id ${RedisCluster} --show-cache-node-info --query "CacheClusters[0].CacheNodes[0].Endpoint.Address" --output text)
 REDIS_ENDPOINT_PORT=$(aws elasticache describe-cache-clusters --cache-cluster-id ${RedisCluster} --show-cache-node-info --query "CacheClusters[0].CacheNodes[0].Endpoint.Port" --output text)
-sed -i "/^redis:/{N;s/hostname: '127.0.0.1'/hostname: '$REDIS_ENDPOINT_ADDRESS'/}" config/production.yaml
-sed -i "/^redis:/{N;N;s/port: 6379/port: $REDIS_ENDPOINT_PORT/}" config/production.yaml
+sed -i "/^redis:/,/^[a-z_]/ {
+  s/^  hostname: '127.0.0.1'/  hostname: '$REDIS_ENDPOINT_ADDRESS'/
+  s/^  port: 6379/  port: $REDIS_ENDPOINT_PORT/
+}" config/production.yaml
 
 # smtp (SES)
-sed -i "/^smtp:/{N;N;N;N;N;s/hostname: null/hostname: 'email-smtp.${AWS::Region}.amazonaws.com'/}" config/production.yaml
-sed -i "/^smtp:/{N;N;N;N;N;N;s/port: 465/port: 587/}" config/production.yaml
-sed -i "/^smtp:/{N;N;N;N;N;N;N;s/username: null/username: '$ACCESS_KEY_ID'/}" config/production.yaml
-sed -i "/^smtp:/{N;N;N;N;N;N;N;N;s|password: null|password: '$SMTP_PASSWORD'|}" config/production.yaml
-sed -i "/^smtp:/{N;N;N;N;N;N;N;N;N;s/tls: true/tls: false/}" config/production.yaml
+sed -i "/^smtp:/,/^[a-z_]/ {
+  s/^  hostname: null/  hostname: 'email-smtp.${AWS::Region}.amazonaws.com'/
+  s/^  port: 465/  port: 587/
+  s/^  username: null/  username: '$ACCESS_KEY_ID'/
+  s|^  password: null|  password: '$SMTP_PASSWORD'|
+  s/^  tls: true/  tls: false/
+}" config/production.yaml
 
 # signup
-sed -i "/^signup:/{N;s/enabled: false/enabled: true/}" config/production.yaml
-sed -i "/^signup:/{N;N;N;N;N;s/limit: 10/limit: -1/}" config/production.yaml
-sed -i "s/requires_email_verification: false/requires_email_verification: true/" config/production.yaml
+sed -i "/^signup:/,/^[a-z_]/ {
+  s/^  enabled: false/  enabled: true/
+  s/^  limit: 10/  limit: -1/
+  s/^  requires_email_verification: false/  requires_email_verification: true/
+}" config/production.yaml
 
 # object_storage (top-level keys)
-sed -i "/^object_storage:/{N;s/enabled: false/enabled: true/}" config/production.yaml
-sed -i "/^object_storage:/{N;N;N;N;N;s/endpoint: ''/endpoint: 's3.${AWS::Region}.amazonaws.com'/}" config/production.yaml
-sed -i "/^object_storage:/{N;N;N;N;N;N;N;s/region: 'us-east-1'/region: '${AWS::Region}'/}" config/production.yaml
-sed -i "s/access_key_id: ''/access_key_id: '$ACCESS_KEY_ID'/" config/production.yaml
-sed -i "s|secret_access_key: ''|secret_access_key: '$SECRET_ACCESS_KEY'|" config/production.yaml
+sed -i "/^object_storage:/,/^[a-z_]/ {
+  s/^  enabled: false/  enabled: true/
+  s/^  endpoint: ''/  endpoint: 's3.${AWS::Region}.amazonaws.com'/
+  s/^  region: 'us-east-1'/  region: '${AWS::Region}'/
+  s/^    access_key_id: ''/    access_key_id: '$ACCESS_KEY_ID'/
+  s|^    secret_access_key: ''|    secret_access_key: '$SECRET_ACCESS_KEY'|
+}" config/production.yaml
 
 # object_storage sub-sections — nested address ranges scoped to the
 # object_storage: block so sub-section names that appear elsewhere in the
@@ -133,12 +147,12 @@ sed -i "/^object_storage:/,/^log:/ {
 }" config/production.yaml
 
 if [ -n "${AdminEmail}" ]; then
-    sed -i "/^admin:/{N;N;N;s/email: 'admin@${Hostname}'/email: '${AdminEmail}'/}" config/production.yaml
+    sed -i "/^admin:/,/^[a-z_]/ s/^  email: 'admin@${Hostname}'/  email: '${AdminEmail}'/" config/production.yaml
 fi
 sed -i "s/from_address: 'admin@${Hostname}'/from_address: 'no-reply@${Hostname}'/" config/production.yaml
 
 # transcoding: enable 480p
-sed -i "/audio-only/{N;N;N;N;s/480p: false/480p: true/}" config/production.yaml
+sed -i "/^transcoding:/,/^[a-z_]/ s/^    480p: false/    480p: true/" config/production.yaml
 
 
 cp /var/www/peertube/peertube-latest/support/nginx/peertube /etc/nginx/sites-available/peertube
@@ -169,5 +183,36 @@ systemctl start peertube
 
 systemctl restart peertube
 
-success=$?
+# Wait for PeerTube to finish its automatic DB migrations and answer its API,
+# and signal CloudFormation with that result rather than systemctl's, so a
+# crash-looping app (e.g. a misconfigured Redis host) fails the deploy instead
+# of passing it and serving 502s. Major upgrades can take several minutes of
+# migrations on large instances; the ASG timeout is raised to match.
+success=1
+for i in $(seq 1 120); do
+    if curl -sf -o /dev/null http://127.0.0.1:9000/api/v1/config; then
+        success=0
+        break
+    fi
+    sleep 10
+done
+
+# PeerTube 8.3 requires a one-off manual migration script after the automatic
+# migrations finish (fills the videoSearch table, migrates video infohashes).
+# It is idempotent and records itself in application."manualMigrationScriptsRun",
+# so it only runs on the first boot of 8.3+ against a given database.
+if [ $success -eq 0 ]; then
+    echo "${DbCluster.Endpoint.Address}:5432:peertube:peertube:$DB_PASSWORD" > /root/.pgpass
+    chmod 600 /root/.pgpass
+    PT83_DONE=$(psql -U peertube -h ${DbCluster.Endpoint.Address} -d peertube -tAc "SELECT 'peertube-8.3' = ANY(\"manualMigrationScriptsRun\") FROM application")
+    rm /root/.pgpass
+    if [ "$PT83_DONE" != "t" ]; then
+        cd /var/www/peertube/peertube-latest
+        sudo -u peertube NODE_CONFIG_DIR=/var/www/peertube/config NODE_ENV=production \
+            node dist/scripts/migrations/peertube-8.3.js >> /var/log/peertube-manual-migrations.log 2>&1
+        success=$?
+        cd /var/www/peertube
+    fi
+fi
+
 cfn-signal --exit-code $success --stack ${AWS::StackName} --resource Asg --region ${AWS::Region}

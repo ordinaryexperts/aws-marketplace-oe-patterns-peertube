@@ -124,6 +124,12 @@ cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
             "log_group_name": "ASG_APP_LOG_GROUP_PLACEHOLDER",
             "log_stream_name": "{instance_id}-/var/www/peertube/storage/logs/peertube-audit.log",
             "timezone": "UTC"
+          },
+          {
+            "file_path": "/var/log/peertube-manual-migrations.log",
+            "log_group_name": "ASG_APP_LOG_GROUP_PLACEHOLDER",
+            "log_stream_name": "{instance_id}-/var/log/peertube-manual-migrations.log",
+            "timezone": "UTC"
           }
         ]
       }
@@ -134,7 +140,7 @@ cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
 EOF
 
 # https://github.com/Chocobozzz/PeerTube/releases
-VERSION=v8.2.3
+VERSION=v8.3.2
 
 apt-get update
 apt-get -y install curl sudo unzip vim
