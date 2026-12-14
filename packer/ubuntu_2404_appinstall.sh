@@ -140,7 +140,7 @@ cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
 EOF
 
 # https://github.com/Chocobozzz/PeerTube/releases
-VERSION=v8.3.2
+VERSION=v9.0.0
 
 apt-get update
 apt-get -y install curl sudo unzip vim
@@ -148,6 +148,8 @@ apt-get -y install curl sudo unzip vim
 # install node 22.x
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && \
 apt-get install -y nodejs
+# PeerTube 9.0 supports Node.js >= 22.22 < 23 (or 24.x)
+node -e 'const [maj, min] = process.versions.node.split(".").map(Number); if (maj !== 22 || min < 22) { console.error("Node.js " + process.versions.node + " is not supported by PeerTube 9 (need >= 22.22 < 23)"); process.exit(1) }' || exit 1
 
 # install ffmpeg
 apt-get install -y ffmpeg

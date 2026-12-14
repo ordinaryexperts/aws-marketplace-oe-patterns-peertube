@@ -114,37 +114,29 @@ sed -i "/^object_storage:/,/^[a-z_]/ {
   s|^    secret_access_key: ''|    secret_access_key: '$SECRET_ACCESS_KEY'|
 }" config/production.yaml
 
-# object_storage sub-sections — nested address ranges scoped to the
-# object_storage: block so sub-section names that appear elsewhere in the
-# config (storage.streaming_playlists, transcoding.web_videos, email.subject.prefix, etc.)
-# are not touched.
-sed -i "/^object_storage:/,/^log:/ {
-  /^  streaming_playlists:/,/^  web_videos:/ {
-    s/bucket_name: .*/bucket_name: '${AssetsBucketName}'/
-    s|prefix: .*|prefix: 'streaming-playlists/'|
-    s|base_url: .*|base_url: 'https://${CloudFrontDistribution.DomainName}'|
-  }
-  /^  web_videos:/,/^  user_exports:/ {
-    s/bucket_name: .*/bucket_name: '${AssetsBucketName}'/
-    s|prefix: .*|prefix: 'web-videos/'|
-    s|base_url: .*|base_url: 'https://${CloudFrontDistribution.DomainName}'|
-  }
-  /^  user_exports:/,/^  original_video_files:/ {
-    s/bucket_name: .*/bucket_name: '${AssetsBucketName}'/
-    s|prefix: .*|prefix: 'user-exports/'|
-    s|base_url: .*|base_url: 'https://${CloudFrontDistribution.DomainName}'|
-  }
-  /^  original_video_files:/,/^  captions:/ {
-    s/bucket_name: .*/bucket_name: '${AssetsBucketName}'/
-    s|prefix: .*|prefix: 'original-video-files/'|
-    s|base_url: .*|base_url: 'https://${CloudFrontDistribution.DomainName}'|
-  }
-  /^  captions:/,/^log:/ {
-    s/bucket_name: .*/bucket_name: '${AssetsBucketName}'/
-    s|prefix: .*|prefix: 'captions/'|
-    s|base_url: .*|base_url: 'https://${CloudFrontDistribution.DomainName}'|
-  }
-}" config/production.yaml
+# object_storage sub-sections. Each range runs from the section header to the
+# next sibling key or the next top-level key, nested in the object_storage:
+# block so names that appear elsewhere in the config
+# (storage.streaming_playlists, transcoding.web_videos, etc.) aren't touched.
+# Every section must be set: PeerTube exits at startup if a section's bucket
+# doesn't exist, and the example config defaults them all to 'peertube'.
+# staging holds resumable uploads; PeerTube writes them with a private ACL
+# and they get no base_url, so they're never served through CloudFront.
+for SECTION in streaming_playlists:streaming-playlists/ web_videos:web-videos/ \
+               user_exports:user-exports/ original_video_files:original-video-files/ \
+               captions:captions/ avatars:avatars/ thumbnails:thumbnails/ \
+               storyboards:storyboards/ torrents:torrents/ uploads:uploads/ \
+               staging:staging/ cache:cache/ redundancy:redundancy/; do
+  NAME=$(echo $SECTION | cut -d: -f1)
+  PREFIX=$(echo $SECTION | cut -d: -f2)
+  sed -i -E "/^object_storage:/,/^[a-z_]/ {
+    /^  $NAME:/,/^(  [a-z_]+:|[a-z_])/ {
+      s/^(    bucket_name:) .*/\1 '${AssetsBucketName}'/
+      s|^(    prefix:) .*|\1 '$PREFIX'|
+      s|^(    base_url:) .*|\1 'https://${CloudFrontDistribution.DomainName}'|
+    }
+  }" config/production.yaml
+done
 
 if [ -n "${AdminEmail}" ]; then
     sed -i "/^admin:/,/^[a-z_]/ s/^  email: 'admin@${Hostname}'/  email: '${AdminEmail}'/" config/production.yaml
