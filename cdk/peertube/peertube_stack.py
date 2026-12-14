@@ -64,11 +64,27 @@ class PeertubeStack(Stack):
             remove_public_access_block = True
         )
 
+        # PeerTube 9 stages resumable uploads in object storage and aborts
+        # abandoned multipart uploads, which needs this bucket-level action
+        # (the shared bucket policy only grants object-level s3:*)
+        multipart_uploads_policy = aws_iam.CfnUser.PolicyProperty(
+            policy_document=aws_iam.PolicyDocument(
+                statements=[
+                    aws_iam.PolicyStatement(
+                        effect=aws_iam.Effect.ALLOW,
+                        actions=["s3:ListBucketMultipartUploads"],
+                        resources=[bucket.assets_bucket_arn]
+                    )
+                ]
+            ),
+            policy_name="AssetsBucketAllowListMultipartUploads"
+        )
+
         ses = Ses(
             self,
             "Ses",
             hosted_zone_name=dns.route_53_hosted_zone_name_param.value_as_string,
-            additional_iam_user_policies=[bucket.user_policy]
+            additional_iam_user_policies=[bucket.user_policy, multipart_uploads_policy]
         )
 
         # db_secret
