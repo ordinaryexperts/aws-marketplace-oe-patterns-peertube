@@ -85,7 +85,7 @@ The script: fetches DB + instance secrets from Secrets Manager, writes `/var/www
 
 ### Tests
 
-- `cdk/tests/unit/` — template assertions (`test_peertube_stack.py`) and the production.yaml edit regression test (`test_user_data_config.py`, fetches the example config from GitHub). The devenv image lacks pytest: `docker compose run -w /code/cdk --rm devenv bash -c "pip3 install -q -r requirements-dev.txt pyyaml --break-system-packages && python3 -m pytest tests/unit"`.
+- `cdk/tests/unit/` — template assertions (`test_peertube_stack.py`) and the production.yaml edit regression test (`test_user_data_config.py`, fetches the example config from GitHub). Run with `docker compose run -w /code/cdk --rm devenv python3 -m pytest tests/unit` (devenv >= 2.8.4 bundles pytest and PyYAML).
 - `test/main-test/.taskcat.yml` — the real integration test. `make test-main` uses taskcat to deploy the synthesized template into the dev AWS account, let it settle, and tear it down. This is what gates merges.
 
 ## Things That Look Weird But Are Intentional
