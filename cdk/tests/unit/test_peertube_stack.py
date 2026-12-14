@@ -28,3 +28,23 @@ def test_aurora_postgresql_engine_version():
         "Engine": "aurora-postgresql",
         "EngineVersion": "15.19",
     })
+
+
+def test_instance_user_can_list_multipart_uploads():
+    """PeerTube 9 aborts abandoned staging multipart uploads; without
+    s3:ListBucketMultipartUploads their parts pile up in the bucket."""
+    template = synth()
+    template.has_resource_properties("AWS::IAM::User", {
+        "Policies": assertions.Match.array_with([
+            assertions.Match.object_like({
+                "PolicyDocument": {
+                    "Statement": assertions.Match.array_with([
+                        assertions.Match.object_like({
+                            "Action": "s3:ListBucketMultipartUploads",
+                            "Effect": "Allow",
+                        })
+                    ])
+                }
+            })
+        ])
+    })

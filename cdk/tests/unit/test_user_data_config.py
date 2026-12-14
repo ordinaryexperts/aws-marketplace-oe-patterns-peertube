@@ -131,10 +131,33 @@ def test_object_storage(rendered_config):
         ("user_exports", "user-exports/"),
         ("original_video_files", "original-video-files/"),
         ("captions", "captions/"),
+        # added in PeerTube 9.0
+        ("avatars", "avatars/"),
+        ("thumbnails", "thumbnails/"),
+        ("storyboards", "storyboards/"),
+        ("torrents", "torrents/"),
+        ("uploads", "uploads/"),
+        ("cache", "cache/"),
+        ("redundancy", "redundancy/"),
     ]:
         assert s3[section]["bucket_name"] == "test-assets-bucket", section
         assert s3[section]["prefix"] == prefix, section
         assert s3[section]["base_url"] == "https://d111.cloudfront.net", section
+    # resumable uploads: private objects, never served through CloudFront
+    assert s3["staging"]["bucket_name"] == "test-assets-bucket"
+    assert s3["staging"]["prefix"] == "staging/"
+    assert "base_url" not in s3["staging"]
+
+
+def test_no_object_storage_section_left_on_default_bucket(rendered_config):
+    """PeerTube exits at startup if a section's bucket doesn't exist, so a
+    section added upstream that we don't configure breaks the instance."""
+    unconfigured = [
+        name for name, section in rendered_config["object_storage"].items()
+        if isinstance(section, dict) and "bucket_name" in section
+        and section["bucket_name"] != "test-assets-bucket"
+    ]
+    assert unconfigured == []
 
 
 def test_transcoding_480p(rendered_config):
