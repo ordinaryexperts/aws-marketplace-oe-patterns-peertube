@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This repo produces the **Ordinary Experts PeerTube Pattern**, an AWS Marketplace product consisting of:
 
-1. A custom Ubuntu 22.04 arm64 AMI with PeerTube pre-installed (built with Packer)
+1. A custom Ubuntu 24.04 arm64 AMI with PeerTube pre-installed (built with Packer)
 2. A CloudFormation template (synthesized from AWS CDK / Python) that deploys a production-ready PeerTube stack: ASG + ALB + Aurora Postgres + ElastiCache Redis + S3 + CloudFront + SES + Route53
 
 End-users launch the published template from AWS Marketplace; they do not run the CDK themselves. The CDK synth output (`template.yaml`) and the AMI are the shippable artifacts.
@@ -64,14 +64,14 @@ What this repo adds on top of the shared constructs:
 
 ### AMI build (`packer/`)
 
-`packer/ami.json` + `packer/ubuntu_2204_appinstall.sh` build the AMI on an `m7g.xlarge` arm64 instance. The install script:
+`packer/ami.json` + `packer/ubuntu_2404_appinstall.sh` build the AMI on an `m7g.xlarge` arm64 instance. The install script:
 1. Downloads and runs the **preinstall/postinstall scripts** from `aws-marketplace-utilities` at a pinned `SCRIPT_VERSION` (1.4.0) — these handle OS hardening, CloudWatch agent, SSM agent, common AWS marketplace requirements.
 2. Installs Node.js 22.x, ffmpeg, nginx, postgresql-client, yarn.
-3. Downloads PeerTube `$VERSION` (currently `v7.0.1`) from the official GitHub release, unpacks under `/var/www/peertube/versions/`, symlinks to `peertube-latest`, runs `yarn install --production`.
+3. Downloads PeerTube `$VERSION` (see the `VERSION=` line) from the official GitHub release, unpacks under `/var/www/peertube/versions/`, symlinks to `peertube-latest`, runs `yarn install --production`.
 4. Writes a CloudWatch agent config with placeholder log-group names that `user_data.sh` later substitutes.
 5. Writes `/root/check-secrets.py` — invoked at boot to generate and persist `app_key` and `root_password` into the instance's Secrets Manager secret (so they're stable across reboots but created on first run).
 
-**To publish a new PeerTube version: bump `VERSION` in `ubuntu_2204_appinstall.sh`, run `make ami-ec2-build`, then update `AMI_ID` in `peertube_stack.py` and the product version strings in `plf_config.yaml`/`CHANGELOG.md`.**
+**To publish a new PeerTube version: bump `VERSION` in `ubuntu_2404_appinstall.sh`, run `make ami-ec2-build`, then update `AMI_ID` in `peertube_stack.py` and the product version strings in `plf_config.yaml`/`CHANGELOG.md`.**
 
 ### user_data.sh (`cdk/peertube/user_data.sh`)
 
@@ -79,13 +79,13 @@ CloudFormation `Fn::Sub`'ed at ASG launch. Variables come from two places:
 - `${AssetsBucketName}`, `${DbSecretArn}`, `${Hostname}`, `${InstanceSecretName}` — passed explicitly via `user_data_variables` in `peertube_stack.py`
 - `${DbCluster.Endpoint.Address}`, `${RedisCluster.RedisEndpoint.Address}`, `${CloudFrontDistribution.DomainName}`, `${AsgAppLogGroup}`, `${AsgSystemLogGroup}`, `${AWS::Region}`, `${AWS::StackName}`, `${VpcCidr}`, `${SesInstanceUserAccessKeySerial}`, `${AdminEmail}` — resolved by CloudFormation from other resources in the stack
 
-The script: fetches DB + instance secrets from Secrets Manager, writes `/var/www/peertube/config/production.yaml` by patching PeerTube's example config with many line-numbered `sed` commands (fragile — line numbers must match the PeerTube release being shipped), wires up nginx (with `/elb-check` health-check endpoint and real-IP forwarding from the VPC CIDR), enables the peertube systemd unit, and finally sends a `cfn-signal` so the ASG creation policy resolves.
+The script: fetches DB + instance secrets from Secrets Manager, writes `/var/www/peertube/config/production.yaml` by patching PeerTube's example config with `sed` edits, each scoped to its top-level YAML block (`/^key:/,/^[a-z_]/`) and matching indented child keys, wires up nginx (with `/elb-check` health-check endpoint and real-IP forwarding from the VPC CIDR), enables the peertube systemd unit, waits (up to 20 min) for PeerTube's API to answer, runs any pending upstream manual migration script (currently `peertube-8.3.js`, skipped once recorded in `application."manualMigrationScriptsRun"`), and signals CloudFormation with the real result. The ASG signal timeout is 30 min to leave room for upgrade migrations.
 
-**The line-numbered `sed` blocks for `config/production.yaml` (streaming_playlists, web_videos, user_exports, original_video_files) break whenever PeerTube changes its example config. Verify these on every version bump.**
+**`cdk/tests/unit/test_user_data_config.py` runs these edits against the example config of the PeerTube version pinned in the packer script and asserts every value lands. Run it on every version bump. When upstream adds a new manual migration script (`dist/scripts/migrations/peertube-X.Y.js`), add it to the post-start block in `user_data.sh`.**
 
 ### Tests
 
-- `cdk/tests/unit/` — pytest placeholder only; no real assertions.
+- `cdk/tests/unit/` — template assertions (`test_peertube_stack.py`) and the production.yaml edit regression test (`test_user_data_config.py`, fetches the example config from GitHub). Run with `docker compose run -w /code/cdk --rm devenv python3 -m pytest tests/unit` (devenv >= 2.8.4 bundles pytest and PyYAML).
 - `test/main-test/.taskcat.yml` — the real integration test. `make test-main` uses taskcat to deploy the synthesized template into the dev AWS account, let it settle, and tear it down. This is what gates merges.
 
 ## Things That Look Weird But Are Intentional

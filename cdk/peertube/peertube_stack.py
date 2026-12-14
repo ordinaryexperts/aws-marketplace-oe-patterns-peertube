@@ -32,8 +32,8 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-0ab94862975018080" # ordinary-experts-patterns-peertube-3.1.0-20260720-0946
-NEXT_RELEASE_PREFIX = "v312"
+AMI_ID="ami-0fece93c17b697c92" # ordinary-experts-patterns-peertube-3.2.0-20261214-0314 (dev AMI)
+NEXT_RELEASE_PREFIX = "v320"
 
 class PeertubeStack(Stack):
 
@@ -133,6 +133,10 @@ class PeertubeStack(Stack):
             additional_iam_role_policies=[asg_update_secret_policy, asg_read_redis_policy],
             ami_id=AMI_ID,
             ami_id_param_name_suffix=NEXT_RELEASE_PREFIX,
+            # PeerTube major/minor upgrades run DB migrations at first start
+            # (8.3 warns of several minutes on large instances) before the API
+            # answers and user_data signals; 15 min (the default) is too tight.
+            create_and_update_timeout_minutes=30,
             default_instance_type="c7g.medium",
             root_volume_size=100,
             secret_arns=[db_secret.secret_arn(), ses.secret_arn()],

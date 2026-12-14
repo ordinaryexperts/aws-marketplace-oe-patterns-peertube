@@ -124,6 +124,12 @@ cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
             "log_group_name": "ASG_APP_LOG_GROUP_PLACEHOLDER",
             "log_stream_name": "{instance_id}-/var/www/peertube/storage/logs/peertube-audit.log",
             "timezone": "UTC"
+          },
+          {
+            "file_path": "/var/log/peertube-manual-migrations.log",
+            "log_group_name": "ASG_APP_LOG_GROUP_PLACEHOLDER",
+            "log_stream_name": "{instance_id}-/var/log/peertube-manual-migrations.log",
+            "timezone": "UTC"
           }
         ]
       }
@@ -134,7 +140,7 @@ cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
 EOF
 
 # https://github.com/Chocobozzz/PeerTube/releases
-VERSION=v8.2.3
+VERSION=v8.3.2
 
 apt-get update
 apt-get -y install curl sudo unzip vim
@@ -198,13 +204,20 @@ needs_update = False
 if not 'app_key' in current_secret:
   needs_update = True
   cmd = "random_value=\$(seed=\$(date +%s%N); tr -dc '[:alnum:]' < /dev/urandom | head -c 32; echo \$seed | sha256sum | awk '{print substr(\$1, 1, 32)}'); echo \$random_value"
-  output = subprocess.run(cmd, stdout=subprocess.PIPE, shell=True).stdout.decode('utf-8')
+  output = subprocess.run(cmd, stdout=subprocess.PIPE, shell=True).stdout.decode('utf-8').strip()
   current_secret['app_key'] = output
 if not 'root_password' in current_secret:
   needs_update = True
   cmd = "random_value=\$(seed=\$(date +%s%N); tr -dc '[:alnum:]' < /dev/urandom | head -c 16; echo \$seed | sha256sum | awk '{print substr(\$1, 1, 16)}'); echo \$random_value"
-  output = subprocess.run(cmd, stdout=subprocess.PIPE, shell=True).stdout.decode('utf-8')
+  output = subprocess.run(cmd, stdout=subprocess.PIPE, shell=True).stdout.decode('utf-8').strip()
   current_secret['root_password'] = output
+# values generated before 3.2.0 kept the generator's trailing newline;
+# every consumer reads them through \$(...), which strips it, so the stored
+# value didn't match the actual root password. Normalize in place.
+for key in ('app_key', 'root_password'):
+  if current_secret[key] != current_secret[key].strip():
+    needs_update = True
+    current_secret[key] = current_secret[key].strip()
 if needs_update:
   client.update_secret(
     SecretId=arn,

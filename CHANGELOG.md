@@ -1,5 +1,16 @@
 # Unreleased
 
+* Upgrade PeerTube from v8.2.3 to v8.3.2
+  * Security: v8.2.4 fixes a critical unauthenticated ActivityPub actor URL/key rebinding (GHSA-37jf-59fg-9hpr) and an email-verification bypass. v8.3.1 fixes a critical stored XSS via remote SVG storyboards, a high-severity moderator privilege issue, a private-video metadata leak, an ActivityPub DoS, and SSRF. v8.3.2 fixes a critical RCE in the `sharp` image library and a high-severity federation impersonation bug.
+  * PeerTube 8.3 requires PostgreSQL >= 14 (Aurora PostgreSQL 15 is fine) and a one-off manual migration script after its automatic migrations. `user_data.sh` now runs `peertube-8.3.js` on first boot against a database that hasn't had it, then skips it.
+  * Automatic migrations at first start can take several minutes on instances with many videos. Plan for downtime during the stack update.
+* Fix: PeerTube 8.3 moved comment lines and added `socket:` above `redis.hostname` in its example config, which would have silently left Redis pointing at `127.0.0.1` (crash loop, 502 from the ALB). Every `production.yaml` edit in `user_data.sh` is now scoped to its YAML block and matched by indentation, and a new unit test (`test_user_data_config.py`) checks each value against the pinned PeerTube version's example config.
+* Fix: the ASG signal now reports whether PeerTube's API actually answers (waiting up to 20 minutes), not whether `systemctl restart` returned. A deploy whose app never comes up now fails instead of succeeding with a 502. The ASG create/update signal timeout is raised from 15 to 30 minutes to cover upgrade migrations.
+* Fix: the generated `root_password` (and `app_key`) in the `<stack>/instance/credentials` secret were stored with a trailing newline, so the value in Secrets Manager wasn't exactly the root password PeerTube was given. New values are generated without it, and existing values are normalized in place at boot. The password itself doesn't change.
+* The manual-migration output is shipped to CloudWatch (`{instance_id}-/var/log/peertube-manual-migrations.log` in the app log group).
+* Upgrade oe-patterns-cdk-common 4.5.2 -> 4.7.0: Aurora PostgreSQL 15.13 -> 15.19 (15.13 reaches end of standard support 2026-12-31). The stack update upgrades the cluster in place; the database is offline for a few minutes, so run it in a maintenance window.
+* Bump versioned AMI parameter to `AsgAmiIdv320`
+
 * Flatten Marketplace pricing to $0.02/hr across all instance dimensions
 
 # 3.1.2
