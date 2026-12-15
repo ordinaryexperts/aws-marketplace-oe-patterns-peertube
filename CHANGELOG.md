@@ -1,5 +1,7 @@
 # Unreleased
 
+# 3.2.0
+
 * Upgrade PeerTube from v8.2.3 to v9.0.0
   * Security: v9.0.0 contains low- to high-severity security fixes and hardening that upstream discloses on 2026-12-15.
   * PeerTube 9.0 stores avatars, banners, thumbnails, storyboards, torrents, instance uploads, resumable-upload staging, remote-file cache and redundancy copies in object storage. All of these now go to the stack's assets bucket under their own prefixes (`avatars/`, `thumbnails/`, `storyboards/`, `torrents/`, `uploads/`, `staging/`, `cache/`, `redundancy/`), served through CloudFront. Staging files are written with a private ACL and are never served through CloudFront.
@@ -18,7 +20,6 @@
 * Upgrade oe-patterns-cdk-common 4.5.2 -> 4.7.0: Aurora PostgreSQL 15.13 -> 15.19 (15.13 reaches end of standard support 2026-12-31). The stack update upgrades the cluster in place; the database is offline for a few minutes, so run it in a maintenance window.
 * Bump versioned AMI parameter to `AsgAmiIdv320`
 
-* Flatten Marketplace pricing to $0.02/hr across all instance dimensions
 
 # 3.1.2
 
