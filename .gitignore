@@ -29,3 +29,8 @@ scripts/common/*
 # upgrade-workflow runtime artifacts
 logs/
 .marketplace_changeset
+
+# scripts fetched from aws-marketplace-utilities at reprice time
+scripts/marketplace_reprice.py
+scripts/marketplace_reprice_lib.py
+.marketplace_changeset_pricing

@@ -32,8 +32,8 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-0d9f741214164de1f" # ordinary-experts-patterns-peertube-3.1.2-20260817-0638
-NEXT_RELEASE_PREFIX = "v312"
+AMI_ID="ami-05bd6998e3115873b" # ordinary-experts-patterns-peertube-3.2.0-20261214-1120
+NEXT_RELEASE_PREFIX = "v320"
 
 class PeertubeStack(Stack):
 
@@ -64,11 +64,27 @@ class PeertubeStack(Stack):
             remove_public_access_block = True
         )
 
+        # PeerTube 9 stages resumable uploads in object storage and aborts
+        # abandoned multipart uploads, which needs this bucket-level action
+        # (the shared bucket policy only grants object-level s3:*)
+        multipart_uploads_policy = aws_iam.CfnUser.PolicyProperty(
+            policy_document=aws_iam.PolicyDocument(
+                statements=[
+                    aws_iam.PolicyStatement(
+                        effect=aws_iam.Effect.ALLOW,
+                        actions=["s3:ListBucketMultipartUploads"],
+                        resources=[bucket.assets_bucket_arn]
+                    )
+                ]
+            ),
+            policy_name="AssetsBucketAllowListMultipartUploads"
+        )
+
         ses = Ses(
             self,
             "Ses",
             hosted_zone_name=dns.route_53_hosted_zone_name_param.value_as_string,
-            additional_iam_user_policies=[bucket.user_policy]
+            additional_iam_user_policies=[bucket.user_policy, multipart_uploads_policy]
         )
 
         # db_secret
@@ -133,6 +149,10 @@ class PeertubeStack(Stack):
             additional_iam_role_policies=[asg_update_secret_policy, asg_read_redis_policy],
             ami_id=AMI_ID,
             ami_id_param_name_suffix=NEXT_RELEASE_PREFIX,
+            # PeerTube major/minor upgrades run DB migrations at first start
+            # (8.3 warns of several minutes on large instances) before the API
+            # answers and user_data signals; 15 min (the default) is too tight.
+            create_and_update_timeout_minutes=30,
             default_instance_type="c7g.medium",
             root_volume_size=100,
             secret_arns=[db_secret.secret_arn(), ses.secret_arn()],
