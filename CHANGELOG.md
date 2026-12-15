@@ -20,7 +20,6 @@
 * Upgrade oe-patterns-cdk-common 4.5.2 -> 4.7.0: Aurora PostgreSQL 15.13 -> 15.19 (15.13 reaches end of standard support 2026-12-31). The stack update upgrades the cluster in place; the database is offline for a few minutes, so run it in a maintenance window.
 * Bump versioned AMI parameter to `AsgAmiIdv320`
 
-* Flatten Marketplace pricing to $0.02/hr across all instance dimensions
 
 # 3.1.2
 
