@@ -25,7 +25,9 @@
          aws logs delete-log-stream --log-group-name "$SYS_LG" --log-stream-name "$s"
        done
        ```
+     * The commands also delete the current instance's streams; the CloudWatch agent creates them again on its next write.
      * If you export these log groups elsewhere (S3, subscription filters, a SIEM), delete the line from those copies too.
+     * The line also stays in `/var/www/peertube/storage/logs/peertube.log` (or a rotated `peertube*.log`) on the instance's data volume until PeerTube rotates it out. 3.2.1 no longer ships it to CloudWatch, and once step 1 is done the old password no longer works.
 * Fix: a new stack could fail on first boot if the instance read the Redis address before the Redis cluster had one. The instance now waits up to 5 minutes for the Redis cluster to be available (oe-patterns-cdk-common's `wait_for_endpoint_user_data()`). It previously did a single lookup without waiting or checking the result.
 * The Auto Scaling group's signal timeout is now 35 minutes (was 30) to cover the Redis wait.
 * The system log group (`<stack>-AsgSystemLogGroup-...`: cloud-init, syslog, auth.log and other OS logs) now keeps logs for 90 days instead of 2 years. On stack update its retention changes in place to 90 days, and CloudWatch then deletes events older than 90 days from it. The app log group, which holds `peertube.log`, still keeps 2 years, so delete the affected streams as described above.
