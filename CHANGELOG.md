@@ -4,7 +4,7 @@
 
 * Security fix: the PeerTube `root` administrator password was written to CloudWatch Logs. All versions from 1.0.0 to 3.2.0 are affected.
   * What leaked: the `root_password` value from the `<stack>/instance/credentials` secret in Secrets Manager. That is the initial password of the PeerTube `root` admin account.
-  * Where: when PeerTube created the `root` account on a new stack's first boot, it logged the line `User password: <password>`. That line went to `/var/www/peertube/storage/logs/peertube.log` and, through the PeerTube service's console output, to `/var/log/syslog`. The CloudWatch agent shipped both files to the stack's log groups, which keep logs for 2 years. The log line was written once, when the account was created. Stack updates and instance replacements did not log it again.
+  * Where: when PeerTube created the `root` account on a new stack's first boot, it logged the line `User password: <password>`. That line went to `/var/www/peertube/storage/logs/peertube.log` and, through the PeerTube service's console output, to `/var/log/syslog`. The CloudWatch agent shipped both files to the stack's log groups: `peertube.log` to the app log group and `syslog` to the system log group, both kept for 2 years. The log line was written once, when the account was created. Stack updates and instance replacements did not log it again.
   * Also: the password was set as `PT_INITIAL_ROOT_PASSWORD` in the systemd unit `/etc/systemd/system/peertube.service`. Any local user on the instance could read that file, and `systemctl show peertube` displayed it. This stayed on the instance and was not sent to CloudWatch.
   * Fix: PeerTube no longer receives the real password at all. It creates `root` with a throwaway password that it generates itself. Once the API answers, the instance sets `root_password` with PeerTube's `reset-password` script, passing the value on standard input. The instance then logs in as `root` through the local API to check it, and the stack fails if that login fails. On a stack update or instance replacement, the database already has its users, so the `root` password is left unchanged.
   * Fix: the CloudWatch agent now drops log lines that contain `User password:` from `peertube.log` and `syslog`, so the throwaway password does not reach CloudWatch either.
@@ -28,7 +28,8 @@
      * If you export these log groups elsewhere (S3, subscription filters, a SIEM), delete the line from those copies too.
 * Fix: a new stack could fail on first boot if the instance read the Redis address before the Redis cluster had one. The instance now waits up to 5 minutes for the Redis cluster to be available (oe-patterns-cdk-common's `wait_for_endpoint_user_data()`). It previously did a single lookup without waiting or checking the result.
 * The Auto Scaling group's signal timeout is now 35 minutes (was 30) to cover the Redis wait.
-* Upgrade oe-patterns-cdk-common 4.7.0 -> 4.8.0
+* The system log group (`<stack>-AsgSystemLogGroup-...`: cloud-init, syslog, auth.log and other OS logs) now keeps logs for 90 days instead of 2 years. On stack update its retention changes in place to 90 days, and CloudWatch then deletes events older than 90 days from it. The app log group, which holds `peertube.log`, still keeps 2 years, so delete the affected streams as described above.
+* Upgrade oe-patterns-cdk-common 4.7.0 -> 4.9.0
 * Upgrade aws-marketplace-utilities packer scripts (`SCRIPT_VERSION`) 1.9.2 -> 1.12.0. The AMI build now runs `apt-get full-upgrade` and purges the build-time kernel, so the AMI ships the current Ubuntu kernel.
 * Bump versioned AMI parameter to `AsgAmiIdv321`
 

@@ -303,3 +303,11 @@ def test_instance_role_can_describe_its_redis_cluster():
             assertions.Match.object_like({"PolicyName": "AllowDescribeRedisCluster"})
         ])
     })
+
+
+def test_log_group_retention():
+    """System logs (cloud-init, syslog, auth.log) keep 90 days; app logs 2 years."""
+    template = synth()
+    groups = template.find_resources("AWS::Logs::LogGroup")
+    assert groups["AsgSystemLogGroup"]["Properties"]["RetentionInDays"] == 90
+    assert groups["AsgAppLogGroup"]["Properties"]["RetentionInDays"] == 731
