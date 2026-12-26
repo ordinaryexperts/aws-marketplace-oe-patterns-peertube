@@ -24,8 +24,8 @@ PACKER = os.path.join(REPO, "packer", "ubuntu_2404_appinstall.sh")
 FAKE_ENV = {
     "APP_KEY": "test-app-key",
     "DB_PASSWORD": "test-db-password",
-    "REDIS_ENDPOINT_ADDRESS": "redis.example.internal",
-    "REDIS_ENDPOINT_PORT": "6380",
+    "REDIS_HOST": "redis.example.internal",
+    "REDIS_PORT": "6380",
     "ACCESS_KEY_ID": "AKIATEST",
     "SMTP_PASSWORD": "test-smtp-password",
     "SECRET_ACCESS_KEY": "test-secret-access-key",
@@ -47,12 +47,12 @@ def pinned_version():
 
 def config_edit_script():
     """The lines of user_data.sh between copying the example config and the
-    nginx setup, with CloudFormation substitutions filled in and the AWS API
-    lookups / file copies removed."""
+    nginx setup, with CloudFormation substitutions filled in and the file
+    copies removed."""
     lines = open(USER_DATA).read().splitlines()
     start = next(i for i, l in enumerate(lines) if "production.yaml.example config/production.yaml" in l)
     end = next(i for i, l in enumerate(lines) if "support/nginx/peertube" in l)
-    body = [l for l in lines[start + 1:end] if not l.startswith(("sudo -u", "REDIS_ENDPOINT_"))]
+    body = [l for l in lines[start + 1:end] if not l.startswith("sudo -u")]
     script = "\n".join(body)
     for key, value in FAKE_CFN.items():
         script = script.replace("${" + key + "}", value)

@@ -65,10 +65,10 @@ What this repo adds on top of the shared constructs:
 ### AMI build (`packer/`)
 
 `packer/ami.json` + `packer/ubuntu_2404_appinstall.sh` build the AMI on an `m7g.xlarge` arm64 instance. The install script:
-1. Downloads and runs the **preinstall/postinstall scripts** from `aws-marketplace-utilities` at a pinned `SCRIPT_VERSION` (1.4.0) — these handle OS hardening, CloudWatch agent, SSM agent, common AWS marketplace requirements.
+1. Downloads and runs the **preinstall/postinstall scripts** from `aws-marketplace-utilities` at a pinned `SCRIPT_VERSION` (1.12.0) — these handle OS hardening, CloudWatch agent, SSM agent, common AWS marketplace requirements.
 2. Installs Node.js 22.x, ffmpeg, nginx, postgresql-client, yarn.
 3. Downloads PeerTube `$VERSION` (see the `VERSION=` line) from the official GitHub release, unpacks under `/var/www/peertube/versions/`, symlinks to `peertube-latest`, runs `yarn install --production`.
-4. Writes a CloudWatch agent config with placeholder log-group names that `user_data.sh` later substitutes.
+4. Writes a CloudWatch agent config with placeholder log-group names that `user_data.sh` later substitutes. The `peertube.log` and `syslog` entries have an `exclude` filter for `User password:` (PeerTube logs the admin password when it creates `root`).
 5. Writes `/root/check-secrets.py` — invoked at boot to generate and persist `app_key` and `root_password` into the instance's Secrets Manager secret (so they're stable across reboots but created on first run).
 
 **To publish a new PeerTube version: bump `VERSION` in `ubuntu_2404_appinstall.sh`, run `make ami-ec2-build`, then update `AMI_ID` in `peertube_stack.py` and the product version strings in `plf_config.yaml`/`CHANGELOG.md`.**
@@ -77,9 +77,15 @@ What this repo adds on top of the shared constructs:
 
 CloudFormation `Fn::Sub`'ed at ASG launch. Variables come from two places:
 - `${AssetsBucketName}`, `${DbSecretArn}`, `${Hostname}`, `${InstanceSecretName}` — passed explicitly via `user_data_variables` in `peertube_stack.py`
-- `${DbCluster.Endpoint.Address}`, `${RedisCluster.RedisEndpoint.Address}`, `${CloudFrontDistribution.DomainName}`, `${AsgAppLogGroup}`, `${AsgSystemLogGroup}`, `${AWS::Region}`, `${AWS::StackName}`, `${VpcCidr}`, `${SesInstanceUserAccessKeySerial}`, `${AdminEmail}` — resolved by CloudFormation from other resources in the stack
+- `${DbCluster.Endpoint.Address}`, `${RedisCluster}`, `${CloudFrontDistribution.DomainName}`, `${AsgAppLogGroup}`, `${AsgSystemLogGroup}`, `${AWS::Region}`, `${AWS::StackName}`, `${VpcCidr}`, `${SesInstanceUserAccessKeySerial}`, `${AdminEmail}` — resolved by CloudFormation from other resources in the stack
 
-The script: fetches DB + instance secrets from Secrets Manager, writes `/var/www/peertube/config/production.yaml` by patching PeerTube's example config with `sed` edits, each scoped to its top-level YAML block (`/^key:/,/^[a-z_]/`) and matching indented child keys, wires up nginx (with `/elb-check` health-check endpoint and real-IP forwarding from the VPC CIDR), enables the peertube systemd unit, waits (up to 20 min) for PeerTube's API to answer, runs any pending upstream manual migration script (currently `peertube-8.3.js`, skipped once recorded in `application."manualMigrationScriptsRun"`), and signals CloudFormation with the real result. The ASG signal timeout is 30 min to leave room for upgrade migrations.
+The script: fetches DB + instance secrets from Secrets Manager, writes `/var/www/peertube/config/production.yaml` by patching PeerTube's example config with `sed` edits, each scoped to its top-level YAML block (`/^key:/,/^[a-z_]/`) and matching indented child keys, wires up nginx (with `/elb-check` health-check endpoint and real-IP forwarding from the VPC CIDR), enables the peertube systemd unit, waits (up to 20 min) for PeerTube's API to answer, runs any pending upstream manual migration script (currently `peertube-8.3.js`, skipped once recorded in `application."manualMigrationScriptsRun"`), and signals CloudFormation with the real result. The ASG signal timeout is 35 min: 30 for upgrade migrations plus 5 for the Redis endpoint wait.
+
+**User data size:** EC2 rejects user data over 16384 bytes after CloudFormation resolves it, and resolving adds about 1 KB (more for long stack names). The stack strips comment-only lines from `user_data.sh` at synth (`strip_comment_lines`; it keeps the shebang and comments carrying `${...}`, such as the SES access key serial reprovision trigger, and refuses heredocs), and `test_user_data_fits_ec2_limit` keeps the synthesized string at least 3 KB under the limit. Put larger logic in the AMI as a script rather than inline.
+
+Redis: the `# REDIS_ENDPOINT_WAIT` line is replaced at synth time with cdk-common's `redis.wait_for_endpoint_user_data()`, which waits for the cluster and sets `$REDIS_HOST` / `$REDIS_PORT`. Don't use `${RedisCluster.RedisEndpoint.*}` (it can resolve empty).
+
+Root password: PeerTube is **never** given `PT_INITIAL_ROOT_PASSWORD` (it would sit in the mode-644 unit file, and PeerTube logs `User password: ...` when it creates `root`). The AMI's `/root/peertube-root-password.sh` (written by the packer script, mode 700) does the work: user data runs `check <db-host>` before starting PeerTube (`set` if the database has no users, `keep` if it does, non-zero if it can't tell, which fails the signal), and `set <hostname>` once the API answers. `set` pipes `root_password` from the root-only `/opt/oe/patterns/instance.json` into `dist/scripts/reset-password.js`, then checks a `root` login through the local API. An existing database keeps its password. `/opt/oe/patterns/*.json` are written under `umask 077`. `cdk/tests/unit/test_credential_handling.py` covers all of this.
 
 **`cdk/tests/unit/test_user_data_config.py` runs these edits against the example config of the PeerTube version pinned in the packer script and asserts every value lands. Run it on every version bump. When upstream adds a new manual migration script (`dist/scripts/migrations/peertube-X.Y.js`), add it to the post-start block in `user_data.sh`.**
 
