@@ -28,6 +28,6 @@ deploy: build
 	--parameters AsgInstanceType=c7g.medium \
 	--parameters AsgReprovisionString=20260720.1 \
 	--parameters DnsHostname=peertube-${USER}.dev.patterns.ordinaryexperts.com \
-	--parameters AsgAmiIdv321=ami-0c31b806d414c0493 \
+	--parameters AsgAmiIdv321=ami-0e048022e3f901785 \
 	--parameters DnsRoute53HostedZoneName=dev.patterns.ordinaryexperts.com \
 	--parameters SesCreateDomainIdentity=false

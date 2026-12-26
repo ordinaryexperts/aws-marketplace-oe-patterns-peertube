@@ -32,7 +32,7 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-0c31b806d414c0493" # ordinary-experts-patterns-peertube-3.2.1-20261226-0618
+AMI_ID="ami-0e048022e3f901785" # ordinary-experts-patterns-peertube-3.2.1-20261226-0644
 NEXT_RELEASE_PREFIX = "v321"
 
 def strip_comment_lines(script):
