@@ -1,5 +1,5 @@
 
-SCRIPT_VERSION=1.9.2
+SCRIPT_VERSION=1.12.0
 SCRIPT_PREINSTALL=ubuntu_2204_2404_preinstall.sh
 SCRIPT_POSTINSTALL=ubuntu_2204_2404_postinstall.sh
 
@@ -14,6 +14,10 @@ rm $SCRIPT_PREINSTALL
 #
 
 # aws cloudwatch
+# PeerTube logs "User password: <password>" when it creates the root admin on
+# first start (to peertube.log, and through the console/journal to syslog).
+# user_data.sh never gives PeerTube the real password, and these filters keep
+# the throwaway one it generates out of CloudWatch as well.
 cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
 {
   "agent": {
@@ -87,7 +91,13 @@ cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
             "file_path": "/var/log/syslog",
             "log_group_name": "ASG_SYSTEM_LOG_GROUP_PLACEHOLDER",
             "log_stream_name": "{instance_id}-/var/log/syslog",
-            "timezone": "UTC"
+            "timezone": "UTC",
+            "filters": [
+              {
+                "type": "exclude",
+                "expression": "User password:"
+              }
+            ]
           },
           {
             "file_path": "/var/log/amazon/ssm/amazon-ssm-agent.log",
@@ -117,7 +127,13 @@ cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
             "file_path": "/var/www/peertube/storage/logs/peertube.log",
             "log_group_name": "ASG_APP_LOG_GROUP_PLACEHOLDER",
             "log_stream_name": "{instance_id}-/var/www/peertube/storage/logs/peertube.log",
-            "timezone": "UTC"
+            "timezone": "UTC",
+            "filters": [
+              {
+                "type": "exclude",
+                "expression": "User password:"
+              }
+            ]
           },
           {
             "file_path": "/var/www/peertube/storage/logs/peertube-audit.log",

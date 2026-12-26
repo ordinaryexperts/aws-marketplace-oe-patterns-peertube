@@ -10,10 +10,11 @@ def synth():
     return assertions.Template.from_stack(stack)
 
 
-def test_asg_signal_timeout_allows_for_migrations():
+def test_asg_signal_timeout_allows_for_migrations_and_redis_wait():
+    """30 minutes for upgrade migrations plus 5 for the Redis endpoint wait."""
     template = synth()
     template.has_resource("AWS::AutoScaling::AutoScalingGroup", {
-        "CreationPolicy": {"ResourceSignal": {"Timeout": "PT30M"}},
+        "CreationPolicy": {"ResourceSignal": {"Timeout": "PT35M"}},
     })
 
 

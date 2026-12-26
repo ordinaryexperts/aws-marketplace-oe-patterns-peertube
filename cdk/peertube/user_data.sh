@@ -18,6 +18,8 @@ openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
 mkdir -p /opt/oe/patterns
 
 # secretsmanager
+# secret.json and instance.json hold credentials: create them root-only
+umask 077
 SECRET_ARN="${DbSecretArn}"
 echo $SECRET_ARN > /opt/oe/patterns/secret-arn.txt
 SECRET_NAME=$(aws secretsmanager list-secrets --query "SecretList[?ARN=='$SECRET_ARN'].Name" --output text)
@@ -45,11 +47,32 @@ APP_KEY=$(cat /opt/oe/patterns/instance.json | jq -r .app_key)
 SECRET_ACCESS_KEY=$(cat /opt/oe/patterns/instance.json | jq -r .secret_access_key)
 SMTP_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .smtp_password)
 ROOT_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .root_password)
+umask 022
 
 echo "${DbCluster.Endpoint.Address}:5432:peertube:peertube:$DB_PASSWORD" > /root/.pgpass
 chmod 600 /root/.pgpass
 psql -U peertube -h ${DbCluster.Endpoint.Address} -d peertube -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
 psql -U peertube -h ${DbCluster.Endpoint.Address} -d peertube -c "CREATE EXTENSION IF NOT EXISTS unaccent"
+# PeerTube creates the root admin on its first start against an empty database
+# and logs the admin's password when it does. So PeerTube is never given the
+# real password (no PT_INITIAL_ROOT_PASSWORD): it creates root with a throwaway
+# generated password, and once the API answers, root_password is set through
+# PeerTube's reset-password script on stdin. An existing database (stack update,
+# instance replacement) keeps its users and the password its owner set.
+# ROOT_PASSWORD_ACTION stays "error" if the database can't be checked.
+ROOT_PASSWORD_ACTION=error
+if USER_TABLE_EXISTS=$(psql -U peertube -h ${DbCluster.Endpoint.Address} -d peertube -tAc "SELECT to_regclass('public.\"user\"') IS NOT NULL"); then
+    if [ "$USER_TABLE_EXISTS" = "f" ]; then
+        ROOT_PASSWORD_ACTION=set
+    elif USERS_EXIST=$(psql -U peertube -h ${DbCluster.Endpoint.Address} -d peertube -tAc 'SELECT EXISTS (SELECT 1 FROM "user")'); then
+        if [ "$USERS_EXIST" = "f" ]; then
+            ROOT_PASSWORD_ACTION=set
+        elif [ "$USERS_EXIST" = "t" ]; then
+            ROOT_PASSWORD_ACTION=keep
+        fi
+    fi
+fi
+echo "root password action: $ROOT_PASSWORD_ACTION"
 rm /root/.pgpass
 
 mkdir -p /data/storage
@@ -61,6 +84,9 @@ mkdir -p /data/config
 chown peertube:peertube /data/config
 chmod 750 /data/config
 ln -s /data/config config
+
+# sets REDIS_HOST / REDIS_PORT for the redis: edits below
+# REDIS_ENDPOINT_WAIT
 
 sudo -u peertube cp peertube-latest/config/default.yaml config/default.yaml
 sudo -u peertube cp peertube-latest/config/production.yaml.example config/production.yaml
@@ -78,15 +104,10 @@ sed -i "/^database:/,/^[a-z_]/ {
   s|^  password: 'peertube'|  password: '$DB_PASSWORD'|
 }" config/production.yaml
 
-# redis
-# Fn::GetAtt RedisCluster.RedisEndpoint.{Address,Port} resolves to an empty
-# string here because NumCacheNodes is a parameter Ref rather than a literal
-# 1, so look the endpoint up at boot via the API instead.
-REDIS_ENDPOINT_ADDRESS=$(aws elasticache describe-cache-clusters --cache-cluster-id ${RedisCluster} --show-cache-node-info --query "CacheClusters[0].CacheNodes[0].Endpoint.Address" --output text)
-REDIS_ENDPOINT_PORT=$(aws elasticache describe-cache-clusters --cache-cluster-id ${RedisCluster} --show-cache-node-info --query "CacheClusters[0].CacheNodes[0].Endpoint.Port" --output text)
+# redis (REDIS_HOST / REDIS_PORT come from the endpoint wait above)
 sed -i "/^redis:/,/^[a-z_]/ {
-  s/^  hostname: '127.0.0.1'/  hostname: '$REDIS_ENDPOINT_ADDRESS'/
-  s/^  port: 6379/  port: $REDIS_ENDPOINT_PORT/
+  s/^  hostname: '127.0.0.1'/  hostname: '$REDIS_HOST'/
+  s/^  port: 6379/  port: $REDIS_PORT/
 }" config/production.yaml
 
 # smtp (SES)
@@ -167,7 +188,6 @@ sysctl -p /etc/sysctl.d/30-peertube-tcp.conf
 
 cp /var/www/peertube/peertube-latest/support/systemd/peertube.service /etc/systemd/system/
 sed -i 's|After=network.target postgresql.service redis-server.service|After=network.target|g' /etc/systemd/system/peertube.service
-sed -i "/Environment=NODE_CONFIG_DIR=\/var\/www\/peertube\/config/a Environment=PT_INITIAL_ROOT_PASSWORD=$ROOT_PASSWORD" /etc/systemd/system/peertube.service
 
 systemctl daemon-reload
 systemctl enable peertube
@@ -204,6 +224,33 @@ if [ $success -eq 0 ]; then
             node dist/scripts/migrations/peertube-8.3.js >> /var/log/peertube-manual-migrations.log 2>&1
         success=$?
         cd /var/www/peertube
+    fi
+fi
+
+# Give root its password (see ROOT_PASSWORD_ACTION above). The password goes to
+# reset-password on stdin and to curl from stdin, never on a command line, in
+# the environment or in a log. reset-password exits 0 even when saving fails,
+# so a root login through the local API is the check.
+if [ "$ROOT_PASSWORD_ACTION" = "error" ]; then
+    echo "ERROR: could not check the database for existing PeerTube users"
+    success=1
+elif [ $success -eq 0 ] && [ "$ROOT_PASSWORD_ACTION" = "set" ]; then
+    cd /var/www/peertube/peertube-latest
+    printf '%s\n' "$ROOT_PASSWORD" | sudo -u peertube NODE_CONFIG_DIR=/var/www/peertube/config NODE_ENV=production \
+        node dist/scripts/reset-password.js -u root
+    cd /var/www/peertube
+    OAUTH_CLIENT=$(curl -sf -H "Host: ${Hostname}" http://127.0.0.1:9000/api/v1/oauth-clients/local)
+    ROOT_LOGIN_STATUS=$(printf '%s' "$ROOT_PASSWORD" | curl -s -o /dev/null -w '%{http_code}' \
+        -H "Host: ${Hostname}" \
+        --data-urlencode "client_id=$(echo "$OAUTH_CLIENT" | jq -r .client_id)" \
+        --data-urlencode "client_secret=$(echo "$OAUTH_CLIENT" | jq -r .client_secret)" \
+        --data-urlencode grant_type=password \
+        --data-urlencode username=root \
+        --data-urlencode password@- \
+        http://127.0.0.1:9000/api/v1/users/token)
+    echo "root login check: HTTP $ROOT_LOGIN_STATUS"
+    if [ "$ROOT_LOGIN_STATUS" != "200" ]; then
+        success=1
     fi
 fi
 
