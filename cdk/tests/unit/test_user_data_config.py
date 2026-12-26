@@ -19,7 +19,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 USER_DATA = os.path.join(REPO, "cdk", "peertube", "user_data.sh")
-PACKER = os.path.join(REPO, "packer", "ubuntu_2404_appinstall.sh")
+PACKER = os.path.join(REPO, "packer", "debian_13_appinstall.sh")
 
 FAKE_ENV = {
     "APP_KEY": "test-app-key",

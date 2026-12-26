@@ -32,8 +32,8 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-0d1b196c1f2516633" # ordinary-experts-patterns-peertube-3.2.1-20261226-0741
-NEXT_RELEASE_PREFIX = "v321"
+AMI_ID="ami-00a84698c93bbb4d2" # ordinary-experts-patterns-peertube-3.3.0-20261226-0423 (prod AMI)
+NEXT_RELEASE_PREFIX = "v330"
 
 def strip_comment_lines(script):
     """Drop comment-only lines from user data. Every byte reaches the instance
@@ -160,6 +160,8 @@ class PeertubeStack(Stack):
             # 30 for that + 5 for the Redis endpoint wait.
             create_and_update_timeout_minutes=35,
             default_instance_type="c7g.medium",
+            # the Debian 13 AMI's root device (cdk-common defaults to Ubuntu's /dev/sda1)
+            root_volume_device_name="/dev/xvda",
             root_volume_size=100,
             secret_arns=[db_secret.secret_arn(), ses.secret_arn()],
             singleton = True,

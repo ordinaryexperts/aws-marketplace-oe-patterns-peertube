@@ -20,7 +20,7 @@ from peertube.peertube_stack import PeertubeStack
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 USER_DATA = os.path.join(REPO, "cdk", "peertube", "user_data.sh")
-PACKER = os.path.join(REPO, "packer", "ubuntu_2404_appinstall.sh")
+PACKER = os.path.join(REPO, "packer", "debian_13_appinstall.sh")
 
 FAKE_PASSWORD = "Fak3RootPassw0rdValue"
 FAKE_DB_PASSWORD = "Fak3DbPassw0rdValue"
