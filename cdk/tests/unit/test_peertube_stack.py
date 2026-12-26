@@ -23,6 +23,21 @@ def test_versioned_ami_parameter():
     template.has_parameter(f"AsgAmiId{NEXT_RELEASE_PREFIX}", {})
 
 
+def test_root_volume_mapping_targets_debian_root_device():
+    """The Debian 13 AMI's root device is /dev/xvda. A mapping for any other
+    name (cdk-common defaults to Ubuntu's /dev/sda1) adds a spare 100 GiB
+    volume and leaves the root filesystem at the AMI's 8 GiB."""
+    template = synth()
+    template.has_resource_properties("AWS::EC2::LaunchTemplate", {
+        "LaunchTemplateData": assertions.Match.object_like({
+            "BlockDeviceMappings": [{
+                "DeviceName": "/dev/xvda",
+                "Ebs": assertions.Match.object_like({"VolumeSize": 100}),
+            }]
+        })
+    })
+
+
 def test_aurora_postgresql_engine_version():
     template = synth()
     template.has_resource_properties("AWS::RDS::DBCluster", {

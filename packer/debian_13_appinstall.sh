@@ -1,10 +1,16 @@
+#!/bin/bash
+# Packer's execute_command runs this as `bash <path>`, which ignores shebang
+# flags, so stop on errors explicitly: a failed step must fail the build
+# instead of shipping a broken AMI.
+set -euxo pipefail
 
-SCRIPT_VERSION=1.12.0
-SCRIPT_PREINSTALL=ubuntu_2204_2404_preinstall.sh
-SCRIPT_POSTINSTALL=ubuntu_2204_2404_postinstall.sh
+# aws-marketplace-utilities release with the shared pre/postinstall scripts
+SCRIPT_VERSION=1.13.0
+SCRIPT_PREINSTALL=debian_13_preinstall.sh
+SCRIPT_POSTINSTALL=debian_13_postinstall.sh
 
 # preinstall steps
-curl -O "https://raw.githubusercontent.com/ordinaryexperts/aws-marketplace-utilities/$SCRIPT_VERSION/packer_provisioning_scripts/$SCRIPT_PREINSTALL"
+curl -fO "https://raw.githubusercontent.com/ordinaryexperts/aws-marketplace-utilities/$SCRIPT_VERSION/packer_provisioning_scripts/$SCRIPT_PREINSTALL"
 chmod +x "$SCRIPT_PREINSTALL"
 ./"$SCRIPT_PREINSTALL" --use-graviton
 rm $SCRIPT_PREINSTALL
@@ -156,19 +162,26 @@ cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
 EOF
 
 # https://github.com/Chocobozzz/PeerTube/releases
-VERSION=v9.0.0
+VERSION=v9.0.1
 
 apt-get update
 apt-get -y install curl sudo unzip vim
 
-# install node 22.x
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && \
+# install node 22.x from NodeSource (Debian 13's own nodejs is 20.x, too old)
+# -f: a failed download must fail the build, not fall back to Debian's nodejs
+curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
 apt-get install -y nodejs
-# PeerTube 9.0 supports Node.js >= 22.22 < 23 (or 24.x)
-node -e 'const [maj, min] = process.versions.node.split(".").map(Number); if (maj !== 22 || min < 22) { console.error("Node.js " + process.versions.node + " is not supported by PeerTube 9 (need >= 22.22 < 23)"); process.exit(1) }' || exit 1
+# PeerTube 9.0 supports Node.js >= 22.22 < 25; the pattern stays on 22.x
+node -e 'const [maj, min] = process.versions.node.split(".").map(Number); if (maj !== 22 || min < 22) { console.error("Node.js " + process.versions.node + " is not supported by PeerTube 9 (need >= 22.22 < 23)"); process.exit(1) }'
 
-# install ffmpeg
+# install ffmpeg (Debian 13: 7.1.x; PeerTube needs >= 4.3)
 apt-get install -y ffmpeg
+# PeerTube's default VOD and live transcoding profiles encode with libx264 and
+# aac; fail the build if this ffmpeg can't
+ffmpeg -hide_banner -encoders > /tmp/ffmpeg-encoders.txt
+grep -qw libx264 /tmp/ffmpeg-encoders.txt
+grep -qw aac /tmp/ffmpeg-encoders.txt
+rm /tmp/ffmpeg-encoders.txt
 
 # install pnpm (PeerTube >= 8.0 replaced yarn with pnpm)
 npm install --global pnpm
@@ -177,7 +190,6 @@ apt-get -y install        \
         nginx             \
         postgresql-client \
         python3-dev       \
-        python3-pip       \
         python-is-python3 \
         openssl           \
         g++               \
@@ -186,7 +198,14 @@ apt-get -y install        \
         cron              \
         wget
 
-useradd -m -d /var/www/peertube -s /bin/bash peertube
+# Fixed UID/GID: the data EBS volume (/data/storage, /data/config) moves
+# between instances and AMIs on stack updates, and its files must stay owned
+# by peertube. 1001 is what the Ubuntu-based AMIs (<= 3.2.1) gave it
+# (useradd's first free UID after the image's ubuntu user); fail the build if
+# it is taken rather than silently picking another.
+mkdir -p /var/www
+groupadd --gid 1001 peertube
+useradd -m -d /var/www/peertube -s /bin/bash --uid 1001 --gid 1001 peertube
 chmod 755 /var/www/peertube
 cd /var/www/peertube
 sudo -u peertube mkdir versions
@@ -197,7 +216,7 @@ cd /var/www/peertube
 sudo -u peertube ln -s versions/peertube-${VERSION} ./peertube-latest
 cd ./peertube-latest && sudo -H -u peertube npm run install-node-dependencies -- --production
 
-pip install boto3 --break-system-packages
+apt-get -y install python3-boto3
 cat <<EOF > /root/check-secrets.py
 #!/usr/bin/env python3
 
@@ -314,7 +333,7 @@ chown root:root /root/peertube-root-password.sh
 chmod 700 /root/peertube-root-password.sh
 
 # post install steps
-curl -O "https://raw.githubusercontent.com/ordinaryexperts/aws-marketplace-utilities/$SCRIPT_VERSION/packer_provisioning_scripts/$SCRIPT_POSTINSTALL"
+curl -fO "https://raw.githubusercontent.com/ordinaryexperts/aws-marketplace-utilities/$SCRIPT_VERSION/packer_provisioning_scripts/$SCRIPT_POSTINSTALL"
 chmod +x "$SCRIPT_POSTINSTALL"
 ./"$SCRIPT_POSTINSTALL"
 rm $SCRIPT_POSTINSTALL

@@ -1,5 +1,18 @@
 # Unreleased
 
+# 3.3.0
+
+* Upgrade PeerTube from v9.0.0 to v9.0.1
+  * Security: a failed video import no longer writes the import proxy's credentials to the import log. If you added proxies under `import.videos.http.proxies` and your instance's users are not trusted, rotate those proxy credentials after the update. The stack does not configure any proxies.
+  * Security: account imports check the file extension of actor images, the watch-video endpoint accepts only video UUIDs to prevent video enumeration (GHSA-fvf4-cjf9-v93m), and other hardening.
+  * Fixes: slow uploads over HTTP/2 (PeerTube's nginx template, which the stack uses, now sets `client_body_buffer_size`), a broken Content Security Policy when object storage is enabled (as it is in this stack), the player crashing after several seeks, broken search indexing with automatic-tag blocking, live streams with object storage, and plugin logs not reaching the log file.
+  * No database migrations, no manual migration script and no configuration changes.
+* Base image is now Debian 13 (trixie) instead of Ubuntu 24.04: Debian provides free security updates for the full package set, where Ubuntu LTS gates many fixes (ffmpeg's among them) behind Ubuntu Pro. ffmpeg now comes from Debian 13; Node.js stays on 22.x from NodeSource.
+* The default SSH user is now `admin` (was `ubuntu`). Session Manager access is unchanged.
+* The stack update replaces the EC2 instance. The data volume, database, Redis and S3 contents are kept, and the `root` password is not changed. The `peertube` user keeps the same UID/GID (1001), so files on the data volume keep their owner.
+* Upgrade aws-marketplace-utilities packer scripts (`SCRIPT_VERSION`) 1.12.0 -> 1.13.0 (Debian 13 provisioning scripts)
+* Bump versioned AMI parameter to `AsgAmiIdv330`
+
 # 3.2.1
 
 * Security fix: the PeerTube `root` administrator password was written to CloudWatch Logs. All versions from 1.0.0 to 3.2.0 are affected.
