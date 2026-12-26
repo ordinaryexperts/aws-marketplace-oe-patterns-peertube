@@ -46,32 +46,14 @@ ACCESS_KEY_ID=$(cat /opt/oe/patterns/instance.json | jq -r .access_key_id)
 APP_KEY=$(cat /opt/oe/patterns/instance.json | jq -r .app_key)
 SECRET_ACCESS_KEY=$(cat /opt/oe/patterns/instance.json | jq -r .secret_access_key)
 SMTP_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .smtp_password)
-ROOT_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .root_password)
 umask 022
 
 echo "${DbCluster.Endpoint.Address}:5432:peertube:peertube:$DB_PASSWORD" > /root/.pgpass
 chmod 600 /root/.pgpass
 psql -U peertube -h ${DbCluster.Endpoint.Address} -d peertube -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
 psql -U peertube -h ${DbCluster.Endpoint.Address} -d peertube -c "CREATE EXTENSION IF NOT EXISTS unaccent"
-# PeerTube creates the root admin on its first start against an empty database
-# and logs the admin's password when it does. So PeerTube is never given the
-# real password (no PT_INITIAL_ROOT_PASSWORD): it creates root with a throwaway
-# generated password, and once the API answers, root_password is set through
-# PeerTube's reset-password script on stdin. An existing database (stack update,
-# instance replacement) keeps its users and the password its owner set.
-# ROOT_PASSWORD_ACTION stays "error" if the database can't be checked.
-ROOT_PASSWORD_ACTION=error
-if USER_TABLE_EXISTS=$(psql -U peertube -h ${DbCluster.Endpoint.Address} -d peertube -tAc "SELECT to_regclass('public.\"user\"') IS NOT NULL"); then
-    if [ "$USER_TABLE_EXISTS" = "f" ]; then
-        ROOT_PASSWORD_ACTION=set
-    elif USERS_EXIST=$(psql -U peertube -h ${DbCluster.Endpoint.Address} -d peertube -tAc 'SELECT EXISTS (SELECT 1 FROM "user")'); then
-        if [ "$USERS_EXIST" = "f" ]; then
-            ROOT_PASSWORD_ACTION=set
-        elif [ "$USERS_EXIST" = "t" ]; then
-            ROOT_PASSWORD_ACTION=keep
-        fi
-    fi
-fi
+# does root need its password set after PeerTube creates it? (set|keep|error)
+ROOT_PASSWORD_ACTION=$(/root/peertube-root-password.sh check ${DbCluster.Endpoint.Address}) || ROOT_PASSWORD_ACTION=error
 echo "root password action: $ROOT_PASSWORD_ACTION"
 rm /root/.pgpass
 
@@ -227,31 +209,13 @@ if [ $success -eq 0 ]; then
     fi
 fi
 
-# Give root its password (see ROOT_PASSWORD_ACTION above). The password goes to
-# reset-password on stdin and to curl from stdin, never on a command line, in
-# the environment or in a log. reset-password exits 0 even when saving fails,
-# so a root login through the local API is the check.
+# PeerTube is never given the real root password (it logs it when it creates
+# root); the AMI's helper sets it on stdin and checks a root login
 if [ "$ROOT_PASSWORD_ACTION" = "error" ]; then
     echo "ERROR: could not check the database for existing PeerTube users"
     success=1
 elif [ $success -eq 0 ] && [ "$ROOT_PASSWORD_ACTION" = "set" ]; then
-    cd /var/www/peertube/peertube-latest
-    printf '%s\n' "$ROOT_PASSWORD" | sudo -u peertube NODE_CONFIG_DIR=/var/www/peertube/config NODE_ENV=production \
-        node dist/scripts/reset-password.js -u root
-    cd /var/www/peertube
-    OAUTH_CLIENT=$(curl -sf -H "Host: ${Hostname}" http://127.0.0.1:9000/api/v1/oauth-clients/local)
-    ROOT_LOGIN_STATUS=$(printf '%s' "$ROOT_PASSWORD" | curl -s -o /dev/null -w '%{http_code}' \
-        -H "Host: ${Hostname}" \
-        --data-urlencode "client_id=$(echo "$OAUTH_CLIENT" | jq -r .client_id)" \
-        --data-urlencode "client_secret=$(echo "$OAUTH_CLIENT" | jq -r .client_secret)" \
-        --data-urlencode grant_type=password \
-        --data-urlencode username=root \
-        --data-urlencode password@- \
-        http://127.0.0.1:9000/api/v1/users/token)
-    echo "root login check: HTTP $ROOT_LOGIN_STATUS"
-    if [ "$ROOT_LOGIN_STATUS" != "200" ]; then
-        success=1
-    fi
+    /root/peertube-root-password.sh set ${Hostname} || success=1
 fi
 
 cfn-signal --exit-code $success --stack ${AWS::StackName} --resource Asg --region ${AWS::Region}

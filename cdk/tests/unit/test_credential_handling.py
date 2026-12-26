@@ -23,6 +23,7 @@ USER_DATA = os.path.join(REPO, "cdk", "peertube", "user_data.sh")
 PACKER = os.path.join(REPO, "packer", "ubuntu_2404_appinstall.sh")
 
 FAKE_PASSWORD = "Fak3RootPassw0rdValue"
+FAKE_DB_PASSWORD = "Fak3DbPassw0rdValue"
 
 
 def user_data():
@@ -86,14 +87,18 @@ def test_root_password_not_in_systemd_unit():
             assert "PASSWORD" not in line, line
 
 
-def test_root_password_only_reaches_commands_on_stdin():
-    """$ROOT_PASSWORD is only ever printf'd into a pipe (printf is a bash
-    builtin, so the value never appears in a process's argv or environment)."""
-    for line in code_lines(user_data()):
-        if re.search(r"\$\{?ROOT_PASSWORD\b", line):
-            if line.startswith("ROOT_PASSWORD=$(cat /opt/oe/patterns/instance.json"):
-                continue
-            assert re.search(r"""printf '%s(\\n)?' "\$ROOT_PASSWORD" \|""", line), line
+def test_user_data_never_reads_root_password():
+    """user_data.sh doesn't handle the root password at all; the AMI's
+    /root/peertube-root-password.sh reads it from the root-only file."""
+    assert not any("root_password" in l or "ROOT_PASSWORD=" in l for l in code_lines(user_data()))
+
+
+def test_helper_reads_root_password_only_into_pipes():
+    """In the helper, root_password is only ever read by jq straight into a
+    pipe, so it never appears in a process's argv or environment."""
+    for line in code_lines(helper_script()):
+        if "root_password" in line:
+            assert re.search(r"jq -[rj] \.root_password /opt/oe/patterns/instance\.json (\||\\$)", line), line
 
 
 def test_no_shell_tracing():
@@ -128,48 +133,84 @@ def test_secret_files_are_written_root_only(tmp_path):
     assert oct((tmp_path / "after").stat().st_mode & 0o777) == "0o644"
 
 
-# --- user_data.sh: does root need its password set? -------------------------
+# --- AMI helper: /root/peertube-root-password.sh ---------------------------
 
-def root_password_action(tmp_path, psql_body):
-    script = block("ROOT_PASSWORD_ACTION=error", 'echo "root password action')
-    script = script.replace("${DbCluster.Endpoint.Address}", "db.example.internal")
-    assert "${" not in script
-    bindir = make_stubs(tmp_path, {"psql": psql_body})
+def helper_script():
+    text = open(PACKER).read()
+    return re.search(r"cat <<'EOF' > /root/peertube-root-password\.sh\n(.*?)\nEOF\n", text, re.S).group(1) + "\n"
+
+
+def run_helper(tmp_path, args, stubs):
+    """Run the helper with stub commands, the instance secrets in a temp dir
+    and PeerTube's directory in a temp dir. Returns (returncode, stdout, calls)."""
+    patterns = tmp_path / "patterns"
+    patterns.mkdir(parents=True)
+    (patterns / "secret.json").write_text(json.dumps({"username": "peertube", "password": FAKE_DB_PASSWORD}))
+    (patterns / "instance.json").write_text(json.dumps({"root_password": FAKE_PASSWORD, "app_key": "k"}))
+    www = tmp_path / "www"
+    (www / "peertube-latest").mkdir(parents=True)
+    script = helper_script().replace("/opt/oe/patterns", str(patterns)).replace("/var/www/peertube", str(www))
+    (tmp_path / "helper.sh").write_text(script)
+    bindir = make_stubs(tmp_path, stubs)
     result = subprocess.run(
-        ["bash", "-c", script + 'echo "$ROOT_PASSWORD_ACTION"'],
+        ["bash", str(tmp_path / "helper.sh"), *args],
         env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"},
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True,
     )
-    return result.stdout.strip()
+    out = result.stdout + result.stderr
+    assert FAKE_PASSWORD not in out and FAKE_DB_PASSWORD not in out
+    recorded = calls(tmp_path)
+    for c in recorded:
+        for secret in (FAKE_PASSWORD, FAKE_DB_PASSWORD):
+            assert secret not in "\n".join(c["argv"]), c["argv"]
+            assert secret not in c["env"], c["argv"]
+    return result.returncode, result.stdout, recorded
 
 
-def test_root_password_set_on_new_database(tmp_path):
+def psql_stub(tmp_path, body):
+    # psql must get the DB password from a root-only PGPASSFILE, not argv/env
+    return (
+        f'[ -n "$PGPASSFILE" ] && stat -c %a "$PGPASSFILE" > {tmp_path}/calls/$n.pgpassmode\n'
+        f'[ -n "$PGPASSFILE" ] && cat "$PGPASSFILE" > {tmp_path}/calls/$n.pgpass\n'
+        + body
+    )
+
+
+def check(tmp_path, psql_body):
+    rc, stdout, recorded = run_helper(tmp_path, ["check", "db.example.internal"],
+                                      {"psql": psql_stub(tmp_path, psql_body)})
+    for c in recorded:
+        assert "-h" in c["argv"] and "db.example.internal" in c["argv"]
+    for f in (tmp_path / "calls").glob("*.pgpassmode"):
+        assert f.read_text().strip() == "600"
+    for f in (tmp_path / "calls").glob("*.pgpass"):
+        assert f.read_text() == f"db.example.internal:5432:peertube:peertube:{FAKE_DB_PASSWORD}\n"
+    return rc, stdout.strip()
+
+
+def test_check_new_database(tmp_path):
     # PeerTube hasn't created its tables yet
-    assert root_password_action(tmp_path, 'echo f\n') == "set"
+    assert check(tmp_path, 'echo f\n') == (0, "set")
 
 
-def test_root_password_set_when_no_users(tmp_path):
-    assert root_password_action(tmp_path, 'case "$*" in *to_regclass*) echo t;; *) echo f;; esac\n') == "set"
+def test_check_no_users(tmp_path):
+    assert check(tmp_path, 'case "$*" in *to_regclass*) echo t;; *) echo f;; esac\n') == (0, "set")
 
 
-def test_root_password_kept_on_existing_database(tmp_path):
+def test_check_existing_database_keeps_password(tmp_path):
     """Stack updates and instance replacements reuse the database: the admin
     exists and keeps the password its owner may have changed."""
-    assert root_password_action(tmp_path, 'echo t\n') == "keep"
+    assert check(tmp_path, 'echo t\n') == (0, "keep")
 
 
-def test_root_password_error_when_database_unreachable(tmp_path):
-    assert root_password_action(tmp_path / "a", 'exit 2\n') == "error"
-    assert root_password_action(tmp_path / "b", 'case "$*" in *to_regclass*) echo t;; *) exit 2;; esac\n') == "error"
+def test_check_fails_when_database_unreachable(tmp_path):
+    assert check(tmp_path / "a", 'exit 2\n')[0] != 0
+    assert check(tmp_path / "b", 'case "$*" in *to_regclass*) echo t;; *) exit 2;; esac\n')[0] != 0
+    assert check(tmp_path / "c", 'echo garbage\n')[0] != 0
 
 
-# --- user_data.sh: setting root's password ------------------------------------
-
-def run_set_root_password(tmp_path, action, token_status="200"):
-    script = block("# Give root its password", "cfn-signal --exit-code")
-    script = script.replace("${Hostname}", "peertube.example.com")
-    assert "${" not in script
-    bindir = make_stubs(tmp_path, {
+def set_password(tmp_path, token_status="200"):
+    return run_helper(tmp_path, ["set", "peertube.example.com"], {
         # record stdin for sudo/curl; curl answers like the local PeerTube API
         "sudo": f'cat > {tmp_path}/calls/$n.stdin\n',
         "curl": (
@@ -180,23 +221,12 @@ def run_set_root_password(tmp_path, action, token_status="200"):
             'esac\n'
         ),
     })
-    workdir = tmp_path / "www"
-    (workdir / "peertube-latest").mkdir(parents=True)
-    script = script.replace("/var/www/peertube", str(workdir))
-    result = subprocess.run(
-        # a plain (unexported) shell variable, as in user_data.sh
-        ["bash", "-c", f"success=0\nROOT_PASSWORD={FAKE_PASSWORD}\nROOT_PASSWORD_ACTION={action}\n"
-         + script + 'echo "success=$success"'],
-        env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"},
-        capture_output=True, text=True, check=True,
-    )
-    assert FAKE_PASSWORD not in result.stdout + result.stderr
-    return result.stdout, calls(tmp_path)
 
 
 def test_set_root_password_via_stdin_and_verify_login(tmp_path):
-    stdout, recorded = run_set_root_password(tmp_path, "set")
-    assert "success=0" in stdout
+    rc, stdout, recorded = set_password(tmp_path)
+    assert rc == 0
+    assert "root login check: HTTP 200" in stdout
     sudo = [c for c in recorded if c["argv"][0] == "sudo"]
     assert len(sudo) == 1
     assert "dist/scripts/reset-password.js" in sudo[0]["argv"]
@@ -207,26 +237,66 @@ def test_set_root_password_via_stdin_and_verify_login(tmp_path):
     assert "password@-" in token[0]["argv"]
     assert token[0]["stdin"] == FAKE_PASSWORD
     assert "Host: peertube.example.com" in token[0]["argv"]
-    for c in recorded:
-        assert FAKE_PASSWORD not in "\n".join(c["argv"]), c["argv"]
-        assert FAKE_PASSWORD not in c["env"], c["argv"]
 
 
-def test_failed_root_login_fails_the_signal(tmp_path):
-    stdout, _ = run_set_root_password(tmp_path, "set", token_status="400")
-    assert "success=1" in stdout
+def test_set_fails_when_root_login_fails(tmp_path):
+    rc, _, _ = set_password(tmp_path, token_status="400")
+    assert rc != 0
 
 
-def test_existing_admin_password_untouched(tmp_path):
-    stdout, recorded = run_set_root_password(tmp_path, "keep")
+def test_helper_is_root_only():
+    text = open(PACKER).read()
+    assert "chmod 700 /root/peertube-root-password.sh" in text
+    assert "chown root:root /root/peertube-root-password.sh" in text
+
+
+# --- user_data.sh: calling the helper ---------------------------------------
+
+def test_user_data_checks_before_starting_peertube():
+    ud = user_data()
+    check_at = ud.index("/root/peertube-root-password.sh check ${DbCluster.Endpoint.Address}")
+    assert check_at < ud.index("systemctl start peertube")
+    assert "|| ROOT_PASSWORD_ACTION=error" in ud[check_at:check_at + 200]
+
+
+def run_user_data_set_block(tmp_path, action, helper_rc=0):
+    script = block("# PeerTube is never given the real root password", "cfn-signal --exit-code")
+    script = script.replace("${Hostname}", "peertube.example.com")
+    assert "${" not in script
+    (tmp_path / "calls").mkdir(parents=True)
+    helper = tmp_path / "helper"
+    helper.write_text(f'#!/bin/bash\necho "$@" >> {tmp_path}/calls/helper\nexit {helper_rc}\n')
+    helper.chmod(0o755)
+    script = script.replace("/root/peertube-root-password.sh", str(helper))
+    result = subprocess.run(
+        ["bash", "-c", f"success=0\nROOT_PASSWORD_ACTION={action}\n" + script + 'echo "success=$success"'],
+        capture_output=True, text=True, check=True,
+    )
+    log = tmp_path / "calls" / "helper"
+    return result.stdout, log.read_text() if log.exists() else ""
+
+
+def test_user_data_sets_password_on_new_database(tmp_path):
+    stdout, called = run_user_data_set_block(tmp_path, "set")
     assert "success=0" in stdout
-    assert recorded == []
+    assert called == "set peertube.example.com\n"
 
 
-def test_unknown_database_state_fails_the_signal(tmp_path):
-    stdout, recorded = run_set_root_password(tmp_path, "error")
+def test_user_data_fails_signal_when_set_fails(tmp_path):
+    stdout, _ = run_user_data_set_block(tmp_path, "set", helper_rc=1)
     assert "success=1" in stdout
-    assert recorded == []
+
+
+def test_user_data_leaves_existing_admin_alone(tmp_path):
+    stdout, called = run_user_data_set_block(tmp_path, "keep")
+    assert "success=0" in stdout
+    assert called == ""
+
+
+def test_user_data_fails_signal_on_unknown_database_state(tmp_path):
+    stdout, called = run_user_data_set_block(tmp_path, "error")
+    assert "success=1" in stdout
+    assert called == ""
 
 
 # --- CloudWatch agent config (packer) ---------------------------------------

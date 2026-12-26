@@ -49,3 +49,56 @@ def test_instance_user_can_list_multipart_uploads():
             })
         ])
     })
+
+
+# EC2 rejects user data over 16384 bytes (raw, after CloudFormation resolves
+# Fn::Sub). Resolving grows it: 3.2.0's 12831-byte template string became
+# 13748 bytes on a stack named oe-patterns-peertube-dylan, and stack, bucket,
+# cluster and log group names are longer for longer stack names (up to 128
+# characters). Keep 3 KB of headroom for that.
+EC2_USER_DATA_LIMIT = 16384
+USER_DATA_SUBSTITUTION_HEADROOM = 3072
+
+
+def test_user_data_fits_ec2_limit():
+    template = synth()
+    (lt,) = template.find_resources("AWS::EC2::LaunchTemplate").values()
+    sub = lt["Properties"]["LaunchTemplateData"]["UserData"]["Fn::Base64"]["Fn::Sub"]
+    body = sub[0] if isinstance(sub, list) else sub
+    assert len(body.encode()) <= EC2_USER_DATA_LIMIT - USER_DATA_SUBSTITUTION_HEADROOM
+
+
+def test_strip_comment_lines_keeps_code_shebang_and_substitutions():
+    from peertube.peertube_stack import strip_comment_lines
+    script = (
+        "#!/bin/bash\n"
+        "# a comment\n"
+        "    # an indented comment\n"
+        "# access key serial: ${SesInstanceUserAccessKeySerial}\n"
+        "echo 'not # a comment'  # trailing comment stays\n"
+        "sed -i 's/#x/y/' f\n"
+    )
+    assert strip_comment_lines(script) == (
+        "#!/bin/bash\n"
+        "# access key serial: ${SesInstanceUserAccessKeySerial}\n"
+        "echo 'not # a comment'  # trailing comment stays\n"
+        "sed -i 's/#x/y/' f\n"
+    )
+
+
+def test_strip_comment_lines_refuses_heredocs():
+    import pytest
+    from peertube.peertube_stack import strip_comment_lines
+    for heredoc in ("cat <<EOF > f\n# kept?\nEOF\n", "cat <<'EOF' > f\nx\nEOF\n", "cat <<-END\nx\nEND\n"):
+        with pytest.raises(ValueError):
+            strip_comment_lines(heredoc)
+    # a here-string is not a heredoc
+    assert strip_comment_lines('read -r a <<< "$(echo x)"\n') == 'read -r a <<< "$(echo x)"\n'
+
+
+def test_template_keeps_reprovision_trigger_comment():
+    template = synth()
+    (lt,) = template.find_resources("AWS::EC2::LaunchTemplate").values()
+    sub = lt["Properties"]["LaunchTemplateData"]["UserData"]["Fn::Base64"]["Fn::Sub"]
+    body = sub[0] if isinstance(sub, list) else sub
+    assert "# access key serial: ${SesInstanceUserAccessKeySerial}" in body

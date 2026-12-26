@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 
 from aws_cdk import (
@@ -33,6 +34,24 @@ else:
 
 AMI_ID="ami-0c31b806d414c0493" # ordinary-experts-patterns-peertube-3.2.1-20261226-0618
 NEXT_RELEASE_PREFIX = "v321"
+
+def strip_comment_lines(script):
+    """Drop comment-only lines from user data. Every byte reaches the instance
+    and counts against EC2's 16384-byte user data limit, and the comments are
+    for readers of user_data.sh, not for the instance. Keeps the shebang and
+    any comment carrying a ${...} substitution: those are there to change the
+    user data (the SES access key serial forces a reprovision on rotation).
+    Refuses heredocs, whose bodies may legitimately hold '#' lines."""
+    if re.search(r"<<-?\s*['\"]?\w", script):
+        raise ValueError("user data contains a heredoc; strip_comment_lines would alter its body")
+    lines = script.split("\n")
+    return "\n".join(
+        line for i, line in enumerate(lines)
+        if not line.lstrip().startswith("#")
+        or (i == 0 and line.startswith("#!"))
+        or "${" in line
+    )
+
 
 class PeertubeStack(Stack):
 
@@ -128,6 +147,7 @@ class PeertubeStack(Stack):
         user_data_contents = user_data_contents.replace(
             "# REDIS_ENDPOINT_WAIT\n", redis.wait_for_endpoint_user_data()
         )
+        user_data_contents = strip_comment_lines(user_data_contents)
         asg = Asg(
             self,
             "Asg",
