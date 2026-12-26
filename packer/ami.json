@@ -2,19 +2,26 @@
   "variables": {
     "aws_access_key": "{{env `AWS_ACCESS_KEY`}}",
     "aws_secret_key": "{{env `AWS_SECRET_KEY`}}",
-    "version": "{{env `VERSION`}}",
-    "ami_name": "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-20260409"
+    "version": "{{env `VERSION`}}"
   },
   "builders": [
     {
       "type": "amazon-ebs",
       "region": "us-east-1",
-      "source_ami": "ami-02c57ce16e9a8e906",
+      "source_ami_filter": {
+        "owners": ["136693071363"],
+        "filters": {
+          "name": "debian-13-arm64-*",
+          "virtualization-type": "hvm",
+          "root-device-type": "ebs"
+        },
+        "most_recent": true
+      },
       "instance_type": "m7g.xlarge",
-      "ssh_username": "ubuntu",
+      "ssh_username": "admin",
       "ami_name": "ordinary-experts-patterns-peertube-{{user `version`}}-{{isotime \"20060102-0304\"}}",
       "launch_block_device_mappings": [{
-        "device_name": "/dev/sda1",
+        "device_name": "/dev/xvda",
         "volume_type": "gp3",
         "volume_size": 100,
         "delete_on_termination": true
@@ -25,7 +32,7 @@
     {
       "type": "shell",
       "execute_command": "{{.Vars}} sudo -S -E bash '{{.Path}}'",
-      "script": "./packer/ubuntu_2404_appinstall.sh"
+      "script": "./packer/debian_13_appinstall.sh"
     }
   ],
   "post-processors": [
