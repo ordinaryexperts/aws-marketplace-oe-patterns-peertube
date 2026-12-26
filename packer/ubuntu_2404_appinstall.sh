@@ -1,5 +1,5 @@
 
-SCRIPT_VERSION=1.9.2
+SCRIPT_VERSION=1.12.0
 SCRIPT_PREINSTALL=ubuntu_2204_2404_preinstall.sh
 SCRIPT_POSTINSTALL=ubuntu_2204_2404_postinstall.sh
 
@@ -14,6 +14,10 @@ rm $SCRIPT_PREINSTALL
 #
 
 # aws cloudwatch
+# PeerTube logs "User password: <password>" when it creates the root admin on
+# first start (to peertube.log, and through the console/journal to syslog).
+# user_data.sh never gives PeerTube the real password, and these filters keep
+# the throwaway one it generates out of CloudWatch as well.
 cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
 {
   "agent": {
@@ -87,7 +91,13 @@ cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
             "file_path": "/var/log/syslog",
             "log_group_name": "ASG_SYSTEM_LOG_GROUP_PLACEHOLDER",
             "log_stream_name": "{instance_id}-/var/log/syslog",
-            "timezone": "UTC"
+            "timezone": "UTC",
+            "filters": [
+              {
+                "type": "exclude",
+                "expression": "User password:"
+              }
+            ]
           },
           {
             "file_path": "/var/log/amazon/ssm/amazon-ssm-agent.log",
@@ -117,7 +127,13 @@ cat <<EOF > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
             "file_path": "/var/www/peertube/storage/logs/peertube.log",
             "log_group_name": "ASG_APP_LOG_GROUP_PLACEHOLDER",
             "log_stream_name": "{instance_id}-/var/www/peertube/storage/logs/peertube.log",
-            "timezone": "UTC"
+            "timezone": "UTC",
+            "filters": [
+              {
+                "type": "exclude",
+                "expression": "User password:"
+              }
+            ]
           },
           {
             "file_path": "/var/www/peertube/storage/logs/peertube-audit.log",
@@ -230,6 +246,72 @@ else:
 EOF
 chown root:root /root/check-secrets.py
 chmod 744 /root/check-secrets.py
+
+# Gives the PeerTube root admin its password without PeerTube ever seeing it.
+# PeerTube creates root on its first start against an empty database and logs
+# "User password: <password>", so it must never be given the real one (as
+# PT_INITIAL_ROOT_PASSWORD, which would also sit in the mode-644 unit file).
+# user_data.sh runs `check` before starting PeerTube and `set` once the API
+# answers. Passwords are read from the root-only /opt/oe/patterns/*.json and
+# only ever passed on stdin, never on a command line, in the environment or in
+# a log.
+cat <<'EOF' > /root/peertube-root-password.sh
+#!/bin/bash
+# usage: peertube-root-password.sh check <db-host>
+#          prints "set" if the database has no PeerTube users yet (PeerTube
+#          will create root with a throwaway password), "keep" if it has
+#          users (stack update, instance replacement: root keeps the password
+#          its owner set); exits 1 if the database can't be checked.
+#        peertube-root-password.sh set <hostname>
+#          sets root's password to root_password from the instance secret
+#          with PeerTube's reset-password script, then checks a root login
+#          through the local API; exits 1 if the login fails.
+set -u
+umask 077
+
+check() {
+  local db_host=$1 pgpass table_exists users_exist
+  pgpass=$(mktemp)
+  trap 'rm -f "$pgpass"' RETURN
+  printf '%s:5432:peertube:peertube:%s\n' "$db_host" "$(jq -r .password /opt/oe/patterns/secret.json)" > "$pgpass"
+  table_exists=$(PGPASSFILE=$pgpass psql -U peertube -h "$db_host" -d peertube -tAc "SELECT to_regclass('public.\"user\"') IS NOT NULL") || return 1
+  if [ "$table_exists" = "f" ]; then echo set; return 0; fi
+  [ "$table_exists" = "t" ] || return 1
+  users_exist=$(PGPASSFILE=$pgpass psql -U peertube -h "$db_host" -d peertube -tAc 'SELECT EXISTS (SELECT 1 FROM "user")') || return 1
+  case "$users_exist" in
+    f) echo set;;
+    t) echo keep;;
+    *) return 1;;
+  esac
+}
+
+set_password() {
+  local hostname=$1 client status
+  # reset-password exits 0 even when saving fails, so the login below is the check
+  (cd /var/www/peertube/peertube-latest && jq -r .root_password /opt/oe/patterns/instance.json \
+    | sudo -u peertube NODE_CONFIG_DIR=/var/www/peertube/config NODE_ENV=production \
+        node dist/scripts/reset-password.js -u root)
+  client=$(curl -sf -H "Host: $hostname" http://127.0.0.1:9000/api/v1/oauth-clients/local) || return 1
+  status=$(jq -j .root_password /opt/oe/patterns/instance.json | curl -s -o /dev/null -w '%{http_code}' \
+    -H "Host: $hostname" \
+    --data-urlencode "client_id=$(echo "$client" | jq -r .client_id)" \
+    --data-urlencode "client_secret=$(echo "$client" | jq -r .client_secret)" \
+    --data-urlencode grant_type=password \
+    --data-urlencode username=root \
+    --data-urlencode password@- \
+    http://127.0.0.1:9000/api/v1/users/token)
+  echo "root login check: HTTP $status"
+  [ "$status" = "200" ]
+}
+
+case "${1:-}" in
+  check) check "$2";;
+  set) set_password "$2";;
+  *) echo "usage: $0 check <db-host> | set <hostname>" >&2; exit 2;;
+esac
+EOF
+chown root:root /root/peertube-root-password.sh
+chmod 700 /root/peertube-root-password.sh
 
 # post install steps
 curl -O "https://raw.githubusercontent.com/ordinaryexperts/aws-marketplace-utilities/$SCRIPT_VERSION/packer_provisioning_scripts/$SCRIPT_POSTINSTALL"

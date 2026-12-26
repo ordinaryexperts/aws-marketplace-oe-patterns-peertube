@@ -18,6 +18,8 @@ openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
 mkdir -p /opt/oe/patterns
 
 # secretsmanager
+# secret.json and instance.json hold credentials: create them root-only
+umask 077
 SECRET_ARN="${DbSecretArn}"
 echo $SECRET_ARN > /opt/oe/patterns/secret-arn.txt
 SECRET_NAME=$(aws secretsmanager list-secrets --query "SecretList[?ARN=='$SECRET_ARN'].Name" --output text)
@@ -44,12 +46,15 @@ ACCESS_KEY_ID=$(cat /opt/oe/patterns/instance.json | jq -r .access_key_id)
 APP_KEY=$(cat /opt/oe/patterns/instance.json | jq -r .app_key)
 SECRET_ACCESS_KEY=$(cat /opt/oe/patterns/instance.json | jq -r .secret_access_key)
 SMTP_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .smtp_password)
-ROOT_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .root_password)
+umask 022
 
 echo "${DbCluster.Endpoint.Address}:5432:peertube:peertube:$DB_PASSWORD" > /root/.pgpass
 chmod 600 /root/.pgpass
 psql -U peertube -h ${DbCluster.Endpoint.Address} -d peertube -c "CREATE EXTENSION IF NOT EXISTS pg_trgm"
 psql -U peertube -h ${DbCluster.Endpoint.Address} -d peertube -c "CREATE EXTENSION IF NOT EXISTS unaccent"
+# does root need its password set after PeerTube creates it? (set|keep|error)
+ROOT_PASSWORD_ACTION=$(/root/peertube-root-password.sh check ${DbCluster.Endpoint.Address}) || ROOT_PASSWORD_ACTION=error
+echo "root password action: $ROOT_PASSWORD_ACTION"
 rm /root/.pgpass
 
 mkdir -p /data/storage
@@ -61,6 +66,9 @@ mkdir -p /data/config
 chown peertube:peertube /data/config
 chmod 750 /data/config
 ln -s /data/config config
+
+# sets REDIS_HOST / REDIS_PORT for the redis: edits below
+# REDIS_ENDPOINT_WAIT
 
 sudo -u peertube cp peertube-latest/config/default.yaml config/default.yaml
 sudo -u peertube cp peertube-latest/config/production.yaml.example config/production.yaml
@@ -78,15 +86,10 @@ sed -i "/^database:/,/^[a-z_]/ {
   s|^  password: 'peertube'|  password: '$DB_PASSWORD'|
 }" config/production.yaml
 
-# redis
-# Fn::GetAtt RedisCluster.RedisEndpoint.{Address,Port} resolves to an empty
-# string here because NumCacheNodes is a parameter Ref rather than a literal
-# 1, so look the endpoint up at boot via the API instead.
-REDIS_ENDPOINT_ADDRESS=$(aws elasticache describe-cache-clusters --cache-cluster-id ${RedisCluster} --show-cache-node-info --query "CacheClusters[0].CacheNodes[0].Endpoint.Address" --output text)
-REDIS_ENDPOINT_PORT=$(aws elasticache describe-cache-clusters --cache-cluster-id ${RedisCluster} --show-cache-node-info --query "CacheClusters[0].CacheNodes[0].Endpoint.Port" --output text)
+# redis (REDIS_HOST / REDIS_PORT come from the endpoint wait above)
 sed -i "/^redis:/,/^[a-z_]/ {
-  s/^  hostname: '127.0.0.1'/  hostname: '$REDIS_ENDPOINT_ADDRESS'/
-  s/^  port: 6379/  port: $REDIS_ENDPOINT_PORT/
+  s/^  hostname: '127.0.0.1'/  hostname: '$REDIS_HOST'/
+  s/^  port: 6379/  port: $REDIS_PORT/
 }" config/production.yaml
 
 # smtp (SES)
@@ -167,7 +170,6 @@ sysctl -p /etc/sysctl.d/30-peertube-tcp.conf
 
 cp /var/www/peertube/peertube-latest/support/systemd/peertube.service /etc/systemd/system/
 sed -i 's|After=network.target postgresql.service redis-server.service|After=network.target|g' /etc/systemd/system/peertube.service
-sed -i "/Environment=NODE_CONFIG_DIR=\/var\/www\/peertube\/config/a Environment=PT_INITIAL_ROOT_PASSWORD=$ROOT_PASSWORD" /etc/systemd/system/peertube.service
 
 systemctl daemon-reload
 systemctl enable peertube
@@ -205,6 +207,15 @@ if [ $success -eq 0 ]; then
         success=$?
         cd /var/www/peertube
     fi
+fi
+
+# PeerTube is never given the real root password (it logs it when it creates
+# root); the AMI's helper sets it on stdin and checks a root login
+if [ "$ROOT_PASSWORD_ACTION" = "error" ]; then
+    echo "ERROR: could not check the database for existing PeerTube users"
+    success=1
+elif [ $success -eq 0 ] && [ "$ROOT_PASSWORD_ACTION" = "set" ]; then
+    /root/peertube-root-password.sh set ${Hostname} || success=1
 fi
 
 cfn-signal --exit-code $success --stack ${AWS::StackName} --resource Asg --region ${AWS::Region}

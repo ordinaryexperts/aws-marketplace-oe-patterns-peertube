@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 
 from aws_cdk import (
@@ -8,7 +9,6 @@ from aws_cdk import (
     CfnMapping,
     CfnOutput,
     CfnParameter,
-    Fn,
     Stack
 )
 from constructs import Construct
@@ -32,8 +32,26 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-0b3778f2268e09f76" # ordinary-experts-patterns-peertube-3.2.0 PeerTube v9.0.0 (dev AMI)
-NEXT_RELEASE_PREFIX = "v320"
+AMI_ID="ami-0e048022e3f901785" # ordinary-experts-patterns-peertube-3.2.1-20261226-0644 (dev AMI)
+NEXT_RELEASE_PREFIX = "v321"
+
+def strip_comment_lines(script):
+    """Drop comment-only lines from user data. Every byte reaches the instance
+    and counts against EC2's 16384-byte user data limit, and the comments are
+    for readers of user_data.sh, not for the instance. Keeps the shebang and
+    any comment carrying a ${...} substitution: those are there to change the
+    user data (the SES access key serial forces a reprovision on rotation).
+    Refuses heredocs, whose bodies may legitimately hold '#' lines."""
+    if re.search(r"<<-?\s*['\"]?\w", script):
+        raise ValueError("user data contains a heredoc; strip_comment_lines would alter its body")
+    lines = script.split("\n")
+    return "\n".join(
+        line for i, line in enumerate(lines)
+        if not line.lstrip().startswith("#")
+        or (i == 0 and line.startswith("#!"))
+        or "${" in line
+    )
+
 
 class PeertubeStack(Stack):
 
@@ -118,41 +136,29 @@ class PeertubeStack(Stack):
             policy_name="AllowUpdateInstanceSecret"
         )
 
-        # CfnGetAtt RedisCluster.RedisEndpoint.{Address,Port} resolves to an empty
-        # string when NumCacheNodes is a parameter Ref rather than a literal 1, so
-        # user_data.sh looks the endpoint up at boot via the API instead.
-        asg_read_redis_policy = aws_iam.CfnRole.PolicyProperty(
-            policy_document=aws_iam.PolicyDocument(
-                statements=[
-                    aws_iam.PolicyStatement(
-                        effect=aws_iam.Effect.ALLOW,
-                        actions=[
-                            "elasticache:DescribeCacheClusters"
-                        ],
-                        resources=[
-                            Fn.sub(
-                                "arn:${AWS::Partition}:elasticache:${AWS::Region}:${AWS::AccountId}:cluster:${RedisCluster}"
-                            )
-                        ]
-                    )
-                ]
-            ),
-            policy_name="AllowDescribeRedisCluster"
-        )
-
         # asg
         with open("peertube/user_data.sh") as f:
             user_data_contents = f.read()
+        # look the Redis endpoint up at boot: Fn::GetAtt RedisCluster.RedisEndpoint.*
+        # can resolve empty (CloudFormation can create the launch template before
+        # the cluster has an endpoint), so the instance waits for the cluster
+        if user_data_contents.count("# REDIS_ENDPOINT_WAIT\n") != 1:
+            raise ValueError("peertube/user_data.sh must contain exactly one '# REDIS_ENDPOINT_WAIT' line")
+        user_data_contents = user_data_contents.replace(
+            "# REDIS_ENDPOINT_WAIT\n", redis.wait_for_endpoint_user_data()
+        )
+        user_data_contents = strip_comment_lines(user_data_contents)
         asg = Asg(
             self,
             "Asg",
-            additional_iam_role_policies=[asg_update_secret_policy, asg_read_redis_policy],
+            additional_iam_role_policies=[asg_update_secret_policy, redis.describe_policy()],
             ami_id=AMI_ID,
             ami_id_param_name_suffix=NEXT_RELEASE_PREFIX,
             # PeerTube major/minor upgrades run DB migrations at first start
             # (8.3 warns of several minutes on large instances) before the API
             # answers and user_data signals; 15 min (the default) is too tight.
-            create_and_update_timeout_minutes=30,
+            # 30 for that + 5 for the Redis endpoint wait.
+            create_and_update_timeout_minutes=35,
             default_instance_type="c7g.medium",
             root_volume_size=100,
             secret_arns=[db_secret.secret_arn(), ses.secret_arn()],
