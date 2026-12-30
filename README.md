@@ -2,6 +2,10 @@
 
 A FOSSonCloud AWS Marketplace Product
 
+## Deploy with an AI agent
+
+AI coding agents (Claude Code, Codex, Kiro, Cursor and others) can deploy this stack for you. Point your agent at the [deploy guide](https://fossoncloud.com/deploy/peertube/) ([Markdown](https://fossoncloud.com/deploy/peertube/index.md)), or install the [FOSSonCloud agent skill](https://github.com/ordinaryexperts/fossoncloud-agent-skills) and ask: "Install PeerTube on AWS". The only step you do yourself is subscribing on AWS Marketplace.
+
 ## AWS Marketplace Product
 
 This product is available on AWS Marketplace. See the [FOSSonCloud product page](https://ordinaryexperts.com/products/peertube-pattern/) for the link to the current Marketplace listing and subscription instructions.
