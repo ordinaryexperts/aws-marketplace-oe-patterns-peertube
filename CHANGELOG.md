@@ -1,5 +1,7 @@
 # Unreleased
 
+* Boot now fails (signals CloudFormation FAILURE) instead of configuring PeerTube with a secret that is missing, empty or `null` (a failed Secrets Manager or Parameter Store fetch, or a failed `check-secrets.py`). Before, a missing `app_key` was written into `production.yaml` as the literal string `null` and PeerTube still started.
+
 # 3.3.0
 
 * Upgrade PeerTube from v9.0.0 to v9.0.1
