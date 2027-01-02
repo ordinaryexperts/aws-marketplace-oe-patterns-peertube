@@ -65,7 +65,7 @@ What this repo adds on top of the shared constructs:
 ### AMI build (`packer/`)
 
 `packer/ami.json` + `packer/debian_13_appinstall.sh` build the AMI on an `m7g.xlarge` arm64 instance from the newest official Debian 13 arm64 AMI (owner 136693071363, root device `/dev/xvda`). The install script runs under `set -euxo pipefail`:
-1. Downloads and runs the **preinstall/postinstall scripts** from `aws-marketplace-utilities` at a pinned `SCRIPT_VERSION` (1.13.0; the `debian_13_*` scripts) — these handle OS hardening, CloudWatch agent, SSM agent, common AWS marketplace requirements.
+1. Downloads and runs the **preinstall/postinstall scripts** from `aws-marketplace-utilities` at a pinned `SCRIPT_VERSION` (1.16.1; the `debian_13_*` scripts) — these handle OS hardening, CloudWatch agent, SSM agent, common AWS marketplace requirements.
 2. Installs Node.js 22.x from NodeSource (Debian's own nodejs is too old), ffmpeg from Debian (the build fails if it lacks the `libx264`/`aac` encoders), nginx, postgresql-client, pnpm, and `python3-boto3` from Debian (no pip).
 3. Downloads PeerTube `$VERSION` (see the `VERSION=` line) from the official GitHub release, unpacks under `/var/www/peertube/versions/`, symlinks to `peertube-latest`, runs `npm run install-node-dependencies -- --production`. The `peertube` user and group are created with fixed UID/GID 1001, the value the Ubuntu AMIs gave them, so files on the data volume keep their owner across AMI and OS changes.
 4. Writes a CloudWatch agent config with placeholder log-group names that `user_data.sh` later substitutes. The `peertube.log` and `syslog` entries have an `exclude` filter for `User password:` (PeerTube logs the admin password when it creates `root`).

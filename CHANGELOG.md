@@ -1,5 +1,10 @@
 # Unreleased
 
+* Upgrade oe-patterns-cdk-common 4.9.0 -> 4.12.0. Deleting the stack now schedules the `<stack name>/instance/credentials` secret (SES SMTP credentials) for deletion with a 7-day recovery window; before, it was left behind. To keep it, restore it within 7 days with `aws secretsmanager restore-secret --secret-id <stack name>/instance/credentials`. Stack updates never delete it. No other resource changes.
+* aws-marketplace-utilities provisioning scripts 1.13.0 -> 1.16.1: the AMI no longer contains qemu (`qemu-utils` and the `cloud-image-utils` / `cloud-utils` / `cloud-initramfs-growroot` packages that pulled it in). Root volume growth still works through cloud-init.
+* devenv image 2.8.7 -> 2.8.9 (build and publish tooling only; no change to the deployed stack)
+* `make update-common` fetches common.mk from aws-marketplace-utilities 1.16.1
+
 # 3.3.0
 
 * Upgrade PeerTube from v9.0.0 to v9.0.1
